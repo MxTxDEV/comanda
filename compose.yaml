@@ -1,0 +1,15 @@
+services:
+  comanda:
+    build: .
+    ports:
+      - '127.0.0.1:3000:3000'
+    environment:
+      ROOT_EMAIL: ${ROOT_EMAIL:?configure ROOT_EMAIL}
+      ROOT_PASSWORD: ${ROOT_PASSWORD:?configure ROOT_PASSWORD}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
+      SECURE_COOKIE: ${SECURE_COOKIE:-true}
+    volumes:
+      - comanda-data:/data
+    restart: unless-stopped
+volumes:
+  comanda-data:
