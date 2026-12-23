@@ -1,30 +1,71 @@
-# ID Comanda 🍢
+# ID Comanda
 
-Aplicativo web responsivo para pequenas espetarias, com salão, comandas, cozinha, cardápio, caixa, equipe e plataforma de administração. Interface PT-BR, tema claro/escuro, vidro discreto, contadores e gráficos inspirados nas preferências de design do Cérebro Mota.
+Sistema de comandas para espetarias: salão, cozinha, caixa, cardápio, relatórios, equipe e painel do Super Admin. O cliente acompanha a própria conta pelo celular, com um link que chega no WhatsApp.
 
-## Apresentação comercial
-O site estático (Vercel) roda uma demonstração **isolada neste navegador**, com produtos, preços e movimentações fictícios. Você pode abrir uma mesa, lançar espetinhos e jantinha (arroz, vinagrete, farofa e carne), adicionar bebidas, avançar itens na cozinha, receber pagamentos parciais e fechar a comanda. O painel Super Admin também é demonstrável. Não use a demonstração para dados de clientes ou vendas reais.
+## Link do cliente no WhatsApp
 
-## Produção (servidor próprio / Coolify)
-O aplicativo completo usa Node.js 22.13+ com SQLite persistente e um servidor HTTP. Não precisa de Neon, mas precisa de uma máquina/volume persistente e HTTPS. Não hospede o SQLite na função serverless da Vercel. Cada estabelecimento tem registros isolados por usuário, perfil e sessão. As operações são validadas no servidor e transacionais, com proteção contra edições concorrentes.
+1. Ao abrir a comanda, o garçom informa o WhatsApp do cliente (opcional).
+2. O sistema envia a mensagem pelo número da loja, com o link da comanda.
+3. O cliente vê itens, etapa de cada pedido, total e quanto falta pagar. A tela muda sozinha.
+4. Quando a comanda é fechada ou descartada, o link para de funcionar na hora.
 
-1. Configure `.env` com `ROOT_EMAIL` e uma senha única de no mínimo 12 caracteres (`.env.example` contém somente exemplos). Nunca publique credenciais.
-2. Execute `docker compose up -d --build`. O compose expõe a porta 3000 apenas no loopback; configure o proxy HTTPS (em Coolify use Dockerfile, porta interna 3000, volume persistente em /data e variáveis acima).
-3. Configure `PUBLIC_ORIGIN` com a URL HTTPS exata se o proxy alterar o Host; deixe `SECURE_COOKIE=true`. Apenas em testes locais use `SECURE_COOKIE=false` e URL http://localhost:3000.
-4. Entre como Super Admin; crie o estabelecimento com nome/e-mail do responsável e uma senha inicial forte que deverá ser trocada pelo responsável em Configurações. O sistema não envia e-mails automaticamente.
-5. Entre em suporte quando necessário. A entrada, saída e ações operacionais do suporte são registradas no histórico interno. A autenticação possui validade de 12h; não há expiração adicional do modo suporte.
-6. Cadastre preço real, mesas e equipe; teste em ambiente isolado antes de lançar operações reais. Faça backups consistentes do SQLite com ferramenta de backup SQLite ou snapshot com serviço parado (incluindo WAL se aplicável), guarde cópia externa criptografada e teste restauração.
-7. Um único servidor/instância deve acessar o SQLite local. Não use múltiplas réplicas com volumes independentes. Para volumes maiores, avalie PostgreSQL.
-8. Manter HTTPS, política de privacidade, controle de acesso e monitoramento. Configurar backups e proxy antes de operar em produção.
+Detalhes que valem saber:
 
-## Fluxos
-- **Salão**: mesa livre → abrir → inserir nome opcional → lançar produtos com quantidade/observação. Preço congelado no lançamento; alteração de catálogo não muda contas abertas.
-- **Cozinha**: recebido → em preparo → pronto → entregue. Cancelamento pelo administrador com motivo.
-- **Cliente**: link aleatório por comanda; consulta apenas a conta aberta, sem nome do cliente ou acesso a outras contas. Link expira quando a comanda fecha. Na demonstração, consulta só funciona onde os dados locais existem.
-- **Caixa**: abrir com saldo físico; registrar Pix/cartão/dinheiro (manualmente), permitir pagamentos parciais, separar saldo em espécie, suprimento/sangria com motivo, conferir fechamento. Comanda fecha apenas com saldo zero e itens entregues/cancelados.
-- **Plataforma**: criar estabelecimento e usuário proprietário, suspender/reativar, entrar em suporte; equipe com perfis administrador, atendente, cozinha e caixa.
-- **Relatórios**: valores registrados, gráfico diário de recebimentos de sete dias, ticket médio de comandas fechadas e itens mais vendidos; histórico de ações.
-- Não processa Pix/cartão ou NF-e, não integra iFood/WhatsApp, não envia mensagens automáticas, não realiza estorno bancário. Pagamentos são lançamentos manuais confirmados pelo atendente. Não há exclusão de histórico financeiro.
+- A página do cliente nunca mostra nome, telefone, observações ou quem atendeu.
+- Se o número for trocado, o link antigo morre e um novo é enviado. Quem recebeu por engano não vê a conta.
+- Falhas passageiras são reenviadas sozinhas (5 s, 20 s, 1 min, 3 min). Número sem WhatsApp aparece como aviso na comanda.
+- Cada loja conecta o próprio número em **Ajustes > WhatsApp**, por QR code. O texto da mensagem também muda ali.
+- Sem a Evolution API configurada, o botão **Enviar** abre o WhatsApp do aparelho com a mensagem pronta.
 
-## Testes
-`npm test` (sem dependências externas). Para rodar local com servidor: `ROOT_EMAIL=admin@example.com ROOT_PASSWORD='uma-senha-local-segura' SECURE_COOKIE=false npm start`. Use banco de teste separado.
+## Colocar no ar (Coolify)
+
+Node.js 22.13+ e PostgreSQL 14+ (testado no 16). Não há pacotes npm para instalar.
+
+1. No mesmo projeto e servidor, crie um recurso **PostgreSQL** e inicie. Copie a **Postgres URL (internal)**.
+2. Crie a aplicação pelo `Dockerfile`, porta interna `3000`.
+3. Preencha as variáveis:
+
+| Variável | Valor |
+| --- | --- |
+| `DATABASE_URL` | A URL interna copiada do banco. Aceita `?sslmode=require` ou `verify-full` para banco externo. |
+| `ROOT_EMAIL`, `ROOT_PASSWORD` | Primeiro acesso do Super Admin. Senha de 12 caracteres ou mais. Só valem quando o banco está vazio. |
+| `PUBLIC_ORIGIN` | Endereço HTTPS exato do sistema. Vai no link do cliente. |
+| `SECURE_COOKIE` | `true` (use `false` só em teste local). |
+| `EVOLUTION_API_URL`, `EVOLUTION_API_KEY` | Servidor da Evolution API v2. Um servidor atende todas as lojas. |
+
+4. Ative o backup agendado no recurso do PostgreSQL.
+5. Entre como Super Admin, crie o estabelecimento e entregue a senha inicial ao responsável.
+6. Conecte o WhatsApp da loja em Ajustes, cadastre preços, mesas e equipe.
+
+As tabelas são criadas sozinhas, no schema `comanda`. Use uma única instância da aplicação: os avisos em tempo real ficam no processo.
+
+### Vindo da versão com SQLite
+
+Mantenha o volume antigo montado em `/data` no primeiro deploy. Se o PostgreSQL estiver vazio, o sistema importa lojas, usuários, senhas e comandas, e registra isso no log. O arquivo antigo não é alterado. Depois de conferir, o volume pode ser retirado. Para outro caminho, use `SQLITE_PATH`.
+
+## Como funciona
+
+- **Salão**: comandas abertas primeiro, mesas livres embaixo. O pedido é montado e lançado de uma vez.
+- **Etapas**: recebido, em preparo, pronto, entregue. Produto marcado para não passar pela cozinha (bebidas) já entra pronto para entregar.
+- **Perfis**: garçom abre, lança e entrega; cozinha controla o preparo; caixa recebe e fecha; administrador faz tudo, inclusive cancelar item e pagamento, sempre com motivo.
+- **Caixa**: pagamentos parciais, divisão da conta, troco, suprimento, sangria e conferência no fechamento.
+- **Preço**: fica congelado no lançamento. Mudar o cardápio não altera contas abertas.
+- O sistema não processa Pix ou cartão, não emite nota fiscal e não faz estorno bancário.
+
+## Código
+
+- `public/core.mjs`: regras do negócio, iguais no servidor e na demonstração.
+- `server.mjs`: rotas, sessões e permissões. `lib/db.mjs`: tabelas e gravação. `lib/postgres.mjs`: conexão com o PostgreSQL. `lib/live.mjs`: avisos em tempo real. `lib/whatsapp.mjs`: Evolution API e fila de envio.
+- `public/views.mjs`, `public/app.mjs`, `public/ui.mjs`, `public/guest.mjs`: telas do sistema e do cliente.
+
+`npm test` roda os testes. Os do servidor precisam de um PostgreSQL em `TEST_DATABASE_URL` (o usuário precisa poder criar bancos; cada teste cria e apaga o seu). Sem ela, são pulados.
+
+Para rodar local:
+
+```
+DATABASE_URL=postgres://postgres:senha@localhost:5432/comanda ROOT_EMAIL=admin@example.com ROOT_PASSWORD='uma-senha-local-segura' SECURE_COOKIE=false PUBLIC_ORIGIN=http://localhost:3000 npm start
+```
+
+## Demonstração
+
+O site estático (Vercel) publica só a pasta `public` e roda com dados fictícios guardados no navegador. Não use para dados reais. A fonte Fira Sans segue a licença OFL (`public/fira-OFL.txt`).

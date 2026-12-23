@@ -1,0 +1,143 @@
+// Telas do sistema. Cada função recebe `ctx` (dados + estado da tela) e devolve HTML.
+import {total, paid, due, liveLines, methods, nextStage, canStage, can, tableName, openChecks, formatPhone, dayOf, today} from './core.mjs';
+import {e, brl, dateTime, time, ago, minutes, plural, stages, roleNames, icon, btn, empty, piece, skewer, logo, field, check} from './ui.mjs';
+
+const money = (n, cls = '') => '<span class="valor ' + cls + '">' + brl(n) + '</span>';
+const head = (title, side = '', back = '') => '<header class="topo">' + back + '<h1>' + e(title) + '</h1><div class="acoes">' + side + '</div></header>';
+const figures = list => '<dl class="numeros">' + list.map(([label, value]) => '<div><dt>' + e(label) + '</dt><dd>' + e(value) + '</dd></div>').join('') + '</dl>';
+const row = (main, sub, side = '', key = '') => '<div class="linha"' + (key ? ' data-key="' + e(key) + '"' : '') + '><div><b>' + main + '</b>' + (sub ? '<small>' + sub + '</small>' : '') + '</div><div class="acoes">' + side + '</div></div>';
+const tabs = (list, current, act) => '<div class="abas" role="tablist">' + list.map(([k, n]) => '<button type="button" role="tab" aria-selected="' + (k === current) + '" data-act="' + act + '" data-id="' + k + '">' + e(n) + '</button>').join('') + '</div>';
+
+/* ---------- Salão ---------- */
+/** A frase que diz o que esta mesa precisa agora. */
+function need(c) {
+  const lines = liveLines(c), n = status => lines.filter(l => l.status === status).length, ready = n('pronto'), cooking = n('preparando'), waiting = n('pendente');
+  if (!lines.length) return ['Sem pedidos', ''];
+  if (ready) return [plural(ready, 'item pronto para levar', 'itens prontos para levar'), 'pronto'];
+  if (cooking || waiting) return [plural(cooking + waiting, 'item na cozinha', 'itens na cozinha'), 'preparando'];
+  return due(c) ? ['Tudo entregue', 'entregue'] : ['Paga, pode fechar', 'entregue'];
+}
+export function salao(ctx) {
+  const s = ctx.shop, open = openChecks(s), free = s.tables.filter(t => !open.some(c => c.table === t.id));
+  const lines = open.flatMap(liveLines), numbers = [['Comandas abertas', open.length], ['A receber', brl(open.reduce((n, c) => n + due(c), 0))], ['Na cozinha', lines.filter(l => ['pendente', 'preparando'].includes(l.status)).length]];
+  if (s.week) numbers.push(['Recebido hoje', brl(s.week.days.at(-1)?.value || 0)]);
+  const closed = s.checks.filter(c => c.status === 'fechada');
+  return head('Salão', ctx.can('open') ? btn('Abrir comanda', 'open', {ic: 'mais', cls: 'principal'}) : '') + figures(numbers)
+    + (open.length ? '<section class="comandas">' + open.map(c => { const [text, tone] = need(c); return '<button type="button" class="mesa" data-key="' + c.id + '" data-act="check" data-id="' + c.id + '"><span class="mesa-topo"><b>' + e(tableName(s, c)) + '</b>' + money(due(c)) + '</span><span class="mesa-quem">' + e(c.name || 'Comanda ' + c.number) + '<time>' + ago(c.openedAt) + '</time></span>' + skewer(c.lines) + '<span class="mesa-estado ' + tone + '">' + e(text) + '</span></button>'; }).join('') + '</section>'
+      : empty('Nenhuma comanda aberta. Toque em uma mesa livre para começar.'))
+    + (ctx.can('open') ? '<section><h2>Mesas livres</h2>' + (free.length ? '<div class="livres">' + free.map(t => '<button type="button" data-key="' + t.id + '" data-act="open" data-id="' + t.id + '">' + e(t.name) + '</button>').join('') + '</div>' : '<p class="fraco">Todas as mesas estão ocupadas.</p>') + '</section>' : '')
+    + (closed.length ? '<section><h2>Últimas fechadas</h2><div class="lista">' + closed.map(c => row(e(tableName(s, c)) + ' <span class="fraco">nº ' + c.number + '</span>', e(dateTime(c.closedAt)), money(total(c)) + btn('Ver', 'check', {id: c.id, cls: 'leve'}), c.id)).join('') + '</div></section>' : '');
+}
+
+/* ---------- Comanda ---------- */
+const waText = {fila: 'Enviando link', enviando: 'Enviando link', enviado: 'Link enviado', falhou: 'Link não enviado', cancelado: 'Envio cancelado'};
+function whatsappRow(ctx, c) {
+  if (!ctx.can('contact')) return '';
+  const m = c.wa, bad = m?.status === 'falhou' || (m?.error && m.status === 'fila');
+  const text = !c.phone ? 'O cliente acompanha a conta pelo celular' : bad ? m.error : m ? waText[m.status] + (m.status === 'enviado' ? ' às ' + time(m.at) : '') : 'Link ainda não enviado';
+  return '<div class="zap' + (bad ? ' ruim' : '') + '">' + icon('zap') + '<div><b>' + e(c.phone ? formatPhone(c.phone) : 'WhatsApp do cliente') + '</b><small>' + e(text) + '</small></div>' + (c.phone ? btn('Enviar', 'sendLink', {id: c.id, cls: 'leve'}) + btn('Editar', 'contact', {id: c.id, cls: 'leve'}) : btn('Adicionar', 'contact', {id: c.id, cls: 'leve'})) + '</div>';
+}
+export const draftTotal = items => items.reduce((n, i) => n + i.qty * i.price, 0);
+export const draftCount = items => items.reduce((n, i) => n + i.qty, 0);
+function draftBox(items) {
+  if (!items.length) return '';
+  return '<section class="pedido"><h2>Novo pedido</h2>' + items.map(i => '<div class="pedido-item" data-key="' + i.product + '"><div class="linha"><div><b>' + e(i.name) + '</b><small>' + brl(i.price * i.qty) + '</small></div><div class="passo">' + btn('', 'less', {id: i.product, ic: i.qty > 1 ? 'menos' : 'lixo', cls: 'so-icone', aria: 'Tirar um ' + i.name}) + '<output>' + i.qty + '</output>' + btn('', 'more', {id: i.product, ic: 'mais', cls: 'so-icone', aria: 'Mais um ' + i.name}) + '</div></div><input data-note="' + i.product + '" value="' + e(i.note) + '" maxlength="250" placeholder="Observação, ex.: sem sal" aria-label="Observação de ' + e(i.name) + '"></div>').join('')
+    + '<button type="button" class="btn principal largo" data-act="sendDraft"><span>Lançar ' + plural(draftCount(items), 'item', 'itens') + '</span>' + money(draftTotal(items)) + '</button></section>';
+}
+const verbs = {preparando: 'Iniciar', pronto: 'Pronto', entregue: 'Entregar'};
+export function comanda(ctx, c) {
+  const s = ctx.shop, open = c.status === 'aberta', adding = open && ctx.can('add'), lines = c.lines, balance = due(c), items = ctx.draft, ready = lines.filter(l => l.status === 'pronto').length;
+  const products = s.products.filter(p => p.active), cats = ['Todos', ...new Set(products.map(p => p.category))], plain = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const found = products.filter(p => (ctx.category === 'Todos' || p.category === ctx.category) && plain(p.name).includes(plain(ctx.query)));
+  const menu = !adding ? '' : '<section class="cardapio"><label class="busca">' + icon('busca') + '<input id="search" type="search" value="' + e(ctx.query) + '" placeholder="Buscar no cardápio" aria-label="Buscar no cardápio"></label>' + tabs(cats.map(x => [x, x]), ctx.category, 'category')
+    + (found.length ? '<div class="produtos">' + found.map(p => { const q = items.find(i => i.product === p.id)?.qty; return '<button type="button" class="produto' + (q ? ' marcado' : '') + '" data-key="' + p.id + '" data-act="more" data-id="' + p.id + '"><span class="figura" aria-hidden="true">' + e(p.icon) + '</span><b>' + e(p.name) + '</b>' + money(p.price) + (q ? '<span class="conta" aria-label="' + q + ' no pedido">' + q + '</span>' : '') + '</button>'; }).join('') + '</div>' : empty('Nenhum produto com esse nome.'))
+    + (items.length ? '<button type="button" class="btn principal barra" data-act="pane" data-id="conta"><span>Revisar ' + plural(draftCount(items), 'item', 'itens') + '</span>' + money(draftTotal(items)) + '</button>' : '') + '</section>';
+  const list = lines.length ? '<ul class="itens">' + lines.map(l => {
+    const to = nextStage[l.status], step = open && to && canStage(ctx.role, l.status, to) ? btn(verbs[to], 'stage', {id: c.id + '|' + l.id, cls: 'leve'}) : '';
+    return '<li class="' + l.status + '" data-key="' + l.id + '">' + piece(l.status) + '<div><b>' + l.qty + '× ' + e(l.name) + '</b><small>' + stages[l.status] + (l.note ? ', ' + e(l.note) : '') + (l.reason ? ': ' + e(l.reason) : '') + '</small></div>' + '<div class="preco">' + money(l.qty * l.price) + step + '</div>' + (open && ctx.can('cancelLine') && l.status !== 'cancelado' ? btn('', 'cancelLine', {id: l.id, ic: 'lixo', cls: 'so-icone', aria: 'Cancelar ' + l.name}) : '') + '</li>';
+  }).join('') + '</ul>' : empty(open ? 'Nenhum item lançado ainda.' : 'Comanda sem itens.');
+  const payments = c.payments.map(p => '<div class="linha fina' + (p.voided ? ' riscado' : '') + '" data-key="' + p.id + '"><div>' + e(p.method) + ' <span class="fraco">' + time(p.at) + '</span></div><div class="acoes">' + money(p.amount) + (open && !p.voided && ctx.can('voidPay') ? btn('', 'voidPay', {id: p.id, ic: 'lixo', cls: 'so-icone', aria: 'Cancelar pagamento'}) : '') + '</div></div>').join('');
+  const canClose = balance === 0 && liveLines(c).length > 0, blank = !liveLines(c).length && !paid(c);
+  const conta = '<section class="conta-painel">' + draftBox(items) + '<div class="papel">' + (open ? whatsappRow(ctx, c) : '') + (ready > 1 && ctx.can('deliver') ? btn('Entregar os ' + ready + ' prontos', 'deliver', {id: c.id, cls: 'largo pronto'}) : '') + list
+    + '<div class="soma"><div class="linha fina"><div>Total</div>' + money(total(c)) + '</div>' + payments + '<div class="linha saldo"><div>' + (open ? 'Falta pagar' : 'Pago') + '</div>' + money(open ? balance : paid(c)) + '</div></div>'
+    + (open && ctx.can('pay') ? '<div class="botoes">' + (balance > 0 ? btn('Receber', 'pay', {id: c.id, cls: 'principal'}) : '') + (blank ? '' : btn('Fechar comanda', 'close', {id: c.id, cls: canClose ? 'principal' : ''})) + '</div>' : '')
+    + '<div class="botoes extras">' + (open && ctx.can('move') ? btn('Trocar de mesa', 'move', {id: c.id, ic: 'mover', cls: 'leve'}) : '') + (lines.length ? btn('Imprimir', 'print', {ic: 'imprimir', cls: 'leve'}) : '') + (open && !ctx.live ? btn('Ver como cliente', 'preview', {id: c.token, ic: 'link', cls: 'leve'}) : '') + (open && blank && ctx.can('discard') ? btn('Descartar', 'discard', {id: c.id, ic: 'lixo', cls: 'leve'}) : '') + '</div></div></section>';
+  return head(tableName(s, c), '<span class="fraco">' + (c.name ? e(c.name) + ', ' : '') + 'nº ' + c.number + (open ? ', há ' + ago(c.openedAt).replace('agora', 'instantes') : ', fechada em ' + dateTime(c.closedAt)) + '</span>', btn('', 'back', {ic: 'voltar', cls: 'so-icone', aria: 'Voltar ao salão'}))
+    + (adding ? '<div class="so-celular">' + tabs([['conta', 'Comanda'], ['cardapio', 'Adicionar itens']], ctx.pane, 'pane') + '</div>' : '')
+    + '<div class="comanda' + (adding ? ' ver-' + ctx.pane : ' so-conta') + '">' + menu + conta + '</div>' + receipt(s, c);
+}
+function receipt(s, c) {
+  return '<div class="recibo"><h2>' + e(s.name) + '</h2><p>' + e(tableName(s, c)) + ', comanda ' + c.number + '<br>' + dateTime(c.closedAt || Date.now()) + '</p>' + liveLines(c).map(l => '<div><span>' + l.qty + '× ' + e(l.name) + '</span><span>' + brl(l.qty * l.price) + '</span></div>').join('') + '<hr><div><b>Total</b><b>' + brl(total(c)) + '</b></div>' + c.payments.filter(p => !p.voided).map(p => '<div><span>' + e(p.method) + '</span><span>' + brl(p.amount) + '</span></div>').join('') + (due(c) ? '<div><b>Falta pagar</b><b>' + brl(due(c)) + '</b></div>' : '') + '<p>Conferência de mesa. Não é documento fiscal.</p></div>';
+}
+
+/* ---------- Cozinha ---------- */
+export function cozinha(ctx) {
+  const all = openChecks(ctx.shop).flatMap(c => c.lines.filter(l => !l.direct).map(l => ({c, l}))), cols = ['pendente', 'preparando', 'pronto'].map(st => [st, all.filter(x => x.l.status === st).sort((a, b) => a.l.createdAt.localeCompare(b.l.createdAt))]);
+  return head('Cozinha', btn(ctx.sound ? 'Som ligado' : 'Som desligado', 'sound', {ic: ctx.sound ? 'som' : 'mudo', cls: 'leve'}))
+    + '<div class="so-celular">' + tabs(cols.map(([st, x]) => [st, stages[st] + ' (' + x.length + ')']), ctx.stage, 'kitchenTab') + '</div>'
+    + '<div class="quadro ver-' + ctx.stage + '">' + cols.map(([st, x]) => '<section class="coluna ' + st + '"><h2>' + piece(st) + stages[st] + '<span>' + x.length + '</span></h2>' + (x.length ? x.map(({c, l}) => {
+      const m = minutes(l.createdAt), late = st !== 'pronto' && m >= 15;
+      return '<article class="ficha' + (late ? ' atrasado' : '') + '" data-key="' + l.id + '"><header><b>' + e(tableName(ctx.shop, c)) + '</b><time>' + ago(l.createdAt) + '</time></header><h3>' + l.qty + '× ' + e(l.name) + '</h3>' + (l.note ? '<p>' + e(l.note) + '</p>' : '') + btn({pendente: 'Iniciar preparo', preparando: 'Marcar pronto', pronto: 'Marcar entregue'}[st], 'stage', {id: c.id + '|' + l.id, cls: st === 'preparando' ? 'principal largo' : 'largo'}) + '</article>';
+    }).join('') : '<p class="fraco">' + {pendente: 'Nenhum pedido esperando.', preparando: 'Nada na brasa agora.', pronto: 'Nada esperando para sair.'}[st] + '</p>') + '</section>').join('') + '</div>';
+}
+
+/* ---------- Caixa ---------- */
+export function caixa(ctx) {
+  const s = ctx.shop, k = s.cash;
+  const history = '<section><h2>Turnos anteriores</h2>' + (s.shifts.length ? '<div class="lista">' + s.shifts.slice().reverse().map(x => { const d = x.counted - x.expected; return row(e(dateTime(x.openedAt)) + ' a ' + e(dateTime(x.closedAt)), 'Esperado ' + brl(x.expected) + ', contado ' + brl(x.counted) + (x.reason ? '. ' + e(x.reason) : ''), d ? '<span class="selo ' + (d < 0 ? 'ruim' : 'atento') + '">' + (d < 0 ? 'Faltou ' : 'Sobrou ') + brl(Math.abs(d)) + '</span>' : '<span class="selo bom">Conferido</span>', x.id); }).join('') + '</div>' : '<p class="fraco">Os turnos fechados aparecem aqui.</p>') + '</section>';
+  if (!k) return head('Caixa') + empty('O caixa está fechado. Abra com o dinheiro que já está na gaveta para começar a receber.', btn('Abrir caixa', 'shiftOpen', {cls: 'principal'})) + history;
+  const moves = [...k.payments.map(p => ({id: p.id, at: p.at, text: e(p.table) + ' <span class="fraco">nº ' + p.number + '</span>', sub: e(p.method) + ', ' + time(p.at) + (p.voided ? '. Cancelado: ' + e(p.reason) : ''), value: p.amount, voided: p.voided})), ...k.movements.map(m => ({id: m.id, at: m.at, text: m.type === 'sangria' ? 'Sangria' : 'Suprimento', sub: e(m.reason) + ', ' + time(m.at), value: m.type === 'sangria' ? -m.amount : m.amount}))].sort((a, b) => b.at.localeCompare(a.at));
+  return head('Caixa', btn('Fechar caixa', 'shiftClose', {cls: 'principal'}))
+    + '<section class="gaveta"><div><span>Dinheiro na gaveta</span><strong>' + brl(k.expected) + '</strong><small>Aberto às ' + time(k.openedAt) + ' com ' + brl(k.initial) + '</small></div><div class="acoes">' + btn('Suprimento', 'movement', {id: 'suprimento'}) + btn('Sangria', 'movement', {id: 'sangria'}) + '</div></section>'
+    + figures([['Recebido no turno', brl(k.received)], ...methods.map(m => [m, brl(k.byMethod[m])])])
+    + '<section><h2>Movimento do turno</h2>' + (moves.length ? '<div class="lista">' + moves.map(m => '<div class="linha' + (m.voided ? ' riscado' : '') + '" data-key="' + m.id + '"><div><b>' + m.text + '</b><small>' + m.sub + '</small></div>' + money(m.value) + '</div>').join('') + '</div>' : '<p class="fraco">Nenhum recebimento neste turno.</p>') + '</section>' + history;
+}
+
+/* ---------- Cardápio ---------- */
+export function cardapio(ctx) {
+  const groups = Map.groupBy ? Map.groupBy(ctx.shop.products, p => p.category) : ctx.shop.products.reduce((m, p) => m.set(p.category, [...m.get(p.category) || [], p]), new Map());
+  return head('Cardápio', btn('Novo produto', 'product', {ic: 'mais', cls: 'principal'})) + [...groups].map(([cat, list]) => '<section data-key="' + e(cat) + '"><h2>' + e(cat) + '</h2><div class="lista">' + list.map(p => '<button type="button" class="linha toque' + (p.active ? '' : ' pausado') + '" data-key="' + p.id + '" data-act="product" data-id="' + p.id + '"><span class="figura" aria-hidden="true">' + e(p.icon) + '</span><div><b>' + e(p.name) + '</b><small>' + e([p.description, p.kitchen ? '' : 'Não passa pela cozinha'].filter(Boolean).join('. ')) + '</small></div>' + (p.active ? '' : '<span class="selo atento">Pausado</span>') + money(p.price) + '</button>').join('') + '</div></section>').join('');
+}
+
+/* ---------- Relatórios ---------- */
+export const periods = [['hoje', 'Hoje'], ['7', '7 dias'], ['mes', 'Este mês'], ['30', '30 dias']];
+const weekday = new Intl.DateTimeFormat('pt-BR', {weekday: 'short', timeZone: 'UTC'});
+export function relatorios(ctx) {
+  const r = ctx.report, top = head('Relatórios') + tabs(periods, ctx.period, 'period');
+  if (!r) return top + '<p class="fraco">Somando…</p>';
+  const max = Math.max(1, ...r.days.map(d => d.value)), best = r.items[0]?.qty || 1, few = r.days.length <= 7;
+  const chart = r.days.length < 2 ? '' : '<section><h2>Recebido por dia</h2><div class="barras' + (few ? '' : ' muitas') + '">' + r.days.map(d => { const [, m, day] = d.day.split('-'), name = few ? weekday.format(new Date(d.day + 'T12:00:00Z')).replace('.', '') : day; return '<div title="' + day + '/' + m + ': ' + brl(d.value) + '">' + (few ? '<span>' + (d.value ? brl(d.value).replace(/,\d\d$/, '') : '') + '</span>' : '') + '<i style="height:' + (d.value ? Math.max(3, d.value / max * 100) : 0) + '%"></i><small>' + (d.day === today() && few ? 'hoje' : name) + '</small></div>'; }).join('') + '</div></section>';
+  return top + figures([['Recebido', brl(r.received)], ['Comandas fechadas', r.closed], ['Ticket médio', brl(r.ticket)]]) + chart
+    + '<div class="dupla"><section><h2>Mais vendidos</h2>' + (r.items.length ? '<ol class="ranking">' + r.items.slice(0, 12).map(i => '<li><div><b>' + e(i.name) + '</b><span>' + i.qty + ' un.</span></div><i style="width:' + i.qty / best * 100 + '%"></i></li>').join('') + '</ol>' : '<p class="fraco">Nenhuma comanda fechada no período.</p>') + '</section><section><h2>Formas de pagamento</h2><div class="lista">' + methods.map(m => '<div class="linha"><div><b>' + m + '</b><small>' + (r.received ? Math.round(r.byMethod[m] / r.received * 100) : 0) + '% do recebido</small></div>' + money(r.byMethod[m]) + '</div>').join('') + '</div><p class="fraco">Valores lançados pela equipe. Confira Pix e cartão no banco e na maquininha.</p></section></div>';
+}
+
+/* ---------- Ajustes ---------- */
+const auditNames = {open: 'Abriu comanda', add: 'Lançou itens', stage: 'Mudou etapa', deliver: 'Entregou itens', cancelLine: 'Cancelou item', contact: 'Alterou cliente', move: 'Trocou de mesa', discard: 'Descartou comanda', pay: 'Recebeu', voidPay: 'Cancelou pagamento', close: 'Fechou comanda', product: 'Salvou produto', table: 'Criou mesa', tableEdit: 'Renomeou mesa', tableRemove: 'Removeu mesa', shiftOpen: 'Abriu o caixa', shiftClose: 'Fechou o caixa', movement: 'Movimentou o caixa', rename: 'Mudou o nome da loja', settings: 'Alterou o WhatsApp', usuario_criado: 'Criou usuário', usuario_desativado: 'Desativou usuário', usuario_ativado: 'Reativou usuário', senha_redefinida: 'Redefiniu senha', empresa_criada: 'Empresa criada', empresa_suspensa: 'Empresa suspensa', empresa_ativada: 'Empresa ativada', entrada_suporte: 'Entrou como suporte', saida_suporte: 'Saiu do suporte', equipe_alterada: 'Alterou a equipe'};
+export const auditName = t => auditNames[t] || t;
+export function ajustes(ctx) {
+  const owner = ctx.shop && ctx.role === 'owner', list = [...(owner ? [['whatsapp', 'WhatsApp'], ['equipe', 'Equipe'], ['mesas', 'Mesas e loja'], ['historico', 'Histórico']] : []), ['conta', 'Conta']], tab = list.some(([k]) => k === ctx.settingsTab) ? ctx.settingsTab : list[0][0], s = ctx.shop;
+  const parts = {
+    whatsapp() {
+      const w = ctx.wa, on = w?.state === 'open';
+      const conn = !ctx.live ? '<p>Na demonstração o envio é manual: ao abrir a comanda, o botão abre o seu WhatsApp com a mensagem pronta. No sistema instalado, o link sai sozinho pelo número da loja.</p>'
+        : !ctx.whatsapp ? '<p>O envio automático precisa das variáveis EVOLUTION_API_URL e EVOLUTION_API_KEY no servidor. Enquanto isso, o botão “Enviar” abre o WhatsApp do aparelho com a mensagem pronta.</p>'
+        : '<div class="linha"><div><b>' + (!w ? 'Verificando conexão…' : on ? 'Número conectado' : w.state === 'connecting' ? 'Aguardando leitura do QR code' : w.state === 'erro' ? 'Sem conexão com o servidor' : 'Nenhum número conectado') + '</b><small>' + e(on ? formatPhone(w.number) || 'Pronto para enviar' : w?.error || 'Conecte o WhatsApp da loja para o link sair sozinho') + '</small></div><div class="acoes">' + (on ? btn('Desconectar', 'waOff') : w ? btn('Conectar por QR code', 'waOn', {cls: 'principal'}) : '') + '</div></div>';
+      return '<section class="bloco">' + conn + '</section><section class="bloco"><h2>Mensagem do link</h2><form data-form="settings">' + check('Enviar assim que abrir a comanda', 'waAuto', s.settings.waAuto, 'Só para quem informar o WhatsApp') + '<label class="campo"><span>Texto</span><textarea name="waText" rows="8" maxlength="900" required>' + e(s.settings.waText) + '</textarea><small>Use {nome}, {loja}, {mesa} e {link}. O {link} é obrigatório.</small></label><button class="btn principal" type="submit"><span>Salvar mensagem</span></button></form></section>';
+    },
+    equipe: () => '<section class="bloco"><div class="linha"><h2>Quem tem acesso</h2>' + (ctx.live ? btn('Novo usuário', 'userAdd', {ic: 'mais', cls: 'principal'}) : '') + '</div><div class="lista">' + s.users.map(u => '<div class="linha' + (u.active === false ? ' pausado' : '') + '" data-key="' + u.id + '"><div><b>' + e(u.name) + '</b><small>' + e(roleNames[u.role]) + ', ' + e(u.email) + (u.active === false ? ', sem acesso' : '') + '</small></div><div class="acoes">' + (ctx.live && u.id !== ctx.me.id ? btn('Nova senha', 'userPassword', {id: u.id, cls: 'leve'}) + btn(u.active === false ? 'Reativar' : 'Desativar', 'userToggle', {id: u.id, cls: 'leve'}) : '') + '</div></div>').join('') + '</div></section><p class="fraco">Garçom abre comandas, lança e entrega. Cozinha controla o preparo. Caixa recebe e fecha. Administrador faz tudo.</p>',
+    mesas: () => '<section class="bloco">' + row('Nome da loja', e(s.name), btn('Editar', 'rename', {cls: 'leve'})) + '</section><section class="bloco"><div class="linha"><h2>Mesas</h2>' + btn('Nova mesa', 'tableAdd', {ic: 'mais', cls: 'principal'}) + '</div><div class="lista">' + s.tables.map(t => row(e(t.name), '', btn('Renomear', 'tableEdit', {id: t.id, cls: 'leve'}) + btn('Remover', 'tableRemove', {id: t.id, cls: 'leve'}), t.id)).join('') + '</div></section>',
+    historico: () => '<section class="bloco"><h2>Últimas operações</h2><div class="lista">' + (s.audit.length ? s.audit.map(x => row(e(auditName(x.type)), e(x.details), '<small class="fraco">' + e(x.actor) + '<br>' + e(dateTime(x.at)) + '</small>', x.id)).join('') : '<p class="fraco">Nada registrado ainda.</p>') + '</div></section>',
+    conta: () => '<section class="bloco">' + row(e(ctx.me.name), e(roleNames[ctx.me.role]) + (ctx.me.email ? ', ' + e(ctx.me.email) : '')) + row('Aparência', 'Clara ou escura', btn('Alternar', 'theme', {ic: 'sol', cls: 'leve'})) + (ctx.live ? row('Senha', 'Mínimo de 12 caracteres', btn('Alterar senha', 'password', {cls: 'leve'})) + row('Sair', 'Encerra o acesso neste aparelho', btn('Sair', 'logout', {cls: 'leve'})) : (ctx.shop && !ctx.me.support ? row('Super Admin', 'Veja o painel de quem administra todas as lojas', btn('Abrir', 'super', {cls: 'leve'})) : '') + row('Reiniciar demonstração', 'Apaga o que foi feito neste navegador', btn('Reiniciar', 'reset', {cls: 'leve'}))) + '</section>'
+  };
+  return head('Ajustes') + (list.length > 1 ? tabs(list, tab, 'settingsTab') : '') + '<div class="estreito">' + parts[tab]() + '</div>';
+}
+
+/* ---------- Super Admin ---------- */
+export function lojas(ctx) {
+  const list = ctx.data.shops;
+  return head('Estabelecimentos', btn('Novo estabelecimento', 'shopAdd', {ic: 'mais', cls: 'principal'})) + figures([['Ativos', list.filter(s => s.active).length], ['Suspensos', list.filter(s => !s.active).length], ['Usuários', list.reduce((n, s) => n + s.users, 0)]])
+    + (list.length ? '<div class="lista">' + list.map(s => '<div class="linha' + (s.active ? '' : ' pausado') + '" data-key="' + s.id + '"><div><b>' + e(s.name) + '</b><small>' + plural(s.users, 'usuário', 'usuários') + (s.active ? '' : ', suspenso') + '</small></div><div class="acoes">' + (s.active ? btn('Entrar', 'shopEnter', {id: s.id}) : '') + btn(s.active ? 'Suspender' : 'Ativar', 'shopToggle', {id: s.id, cls: 'leve'}) + '</div></div>').join('') + '</div>' : empty('Crie o primeiro estabelecimento para começar.'));
+}
+export const historico = ctx => head('Histórico interno') + '<div class="lista">' + (ctx.data.platformAudit.length ? ctx.data.platformAudit.map(x => row(e(auditName(x.action)), e(x.shop || ''), '<small class="fraco">' + e(dateTime(x.at)) + '</small>')).join('') : '<p class="fraco">Nada registrado ainda.</p>') + '</div>';
+
+export const login = () => '<main class="entrada">' + logo + '<form data-form="login" class="bloco"><h1>Entrar</h1>' + field('E-mail', 'email', {type: 'email', attrs: 'required autocomplete="username" autocapitalize="none"'}) + field('Senha', 'password', {type: 'password', attrs: 'required autocomplete="current-password"'}) + '<p class="erro" role="alert" hidden></p><button class="btn principal largo" type="submit"><span>Entrar</span></button></form></main>';

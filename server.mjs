@@ -1,85 +1,278 @@
 import http from 'node:http';
-import {DatabaseSync} from 'node:sqlite';
-import {randomBytes,scryptSync,timingSafeEqual,createHash} from 'node:crypto';
-import {readFile,mkdir} from 'node:fs/promises';
-import {dirname,resolve,extname} from 'node:path';
-import {newShop,apply,guestView,uid} from './public/core.mjs';
-const path=process.env.DB_PATH||'data/comanda.sqlite';
-await mkdir(dirname(path),{recursive:true});
-const db=new DatabaseSync(path);
-db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS shops(id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL, password TEXT NOT NULL, role TEXT NOT NULL, shop TEXT REFERENCES shops(id)); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL,support TEXT); CREATE TABLE IF NOT EXISTS platform_audit(id TEXT PRIMARY KEY,actor TEXT NOT NULL,action TEXT NOT NULL,shop TEXT,at TEXT NOT NULL);");
-const hash=s=>createHash('sha256').update(s).digest('hex');
-const pw=p=>{const salt=randomBytes(16).toString('hex');return salt+':'+scryptSync(p,salt,64).toString('hex')};
-const verify=(p,h)=>{try{const [salt,val]=h.split(':');return timingSafeEqual(scryptSync(p,salt,64),Buffer.from(val,'hex'))}catch{return false}};
-const email=x=>String(x||'').trim().toLowerCase().slice(0,200);
-function validateUser(a){if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email(a.email))||typeof a.password!=='string'||a.password.length<12||a.password.length>200||!String(a.name||'').trim())throw Error('Informe nome, e-mail e senha de pelo menos 12 caracteres.')}
-const userAdd=(a,role,shop)=>{validateUser(a);if(db.prepare('SELECT 1 FROM users WHERE email=?').get(email(a.email)))throw Error('E-mail já cadastrado.');const id=uid();db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(id,email(a.email),String(a.name).trim().slice(0,100),pw(a.password),role,shop);return id};
-if(!db.prepare("SELECT 1 FROM users WHERE role='super'").get()){
- if(!process.env.ROOT_EMAIL||!process.env.ROOT_PASSWORD)throw Error('Configure ROOT_EMAIL e ROOT_PASSWORD antes de iniciar.');
- userAdd({email:process.env.ROOT_EMAIL,password:process.env.ROOT_PASSWORD,name:'ID System'},'super',null);
+import {randomBytes, scrypt as scryptCb, timingSafeEqual, createHash} from 'node:crypto';
+import {promisify} from 'node:util';
+import {gzipSync} from 'node:zlib';
+import {readdirSync, readFileSync} from 'node:fs';
+import {extname, join} from 'node:path';
+import {newShop, apply, guestView, shopView, report, period, can, uid, Aviso} from './public/core.mjs';
+import {query, one, tx, init, end, getShop, insertShop, saveShop, syncLink, checksSince, previousOp, recordOp, cleanup} from './lib/db.mjs';
+import * as live from './lib/live.mjs';
+import * as wa from './lib/whatsapp.mjs';
+
+const scrypt = promisify(scryptCb);
+const insecure = process.env.SECURE_COOKIE === 'false';
+const publicOrigin = (process.env.PUBLIC_ORIGIN || '').trim().replace(/\/+$/, '');
+const HOURS12 = 12 * 3600000;
+
+/* ---------- Senhas, usuários e sessões ---------- */
+const sha = s => createHash('sha256').update(s).digest('hex');
+const makePassword = async p => { const salt = randomBytes(16).toString('hex'); return salt + ':' + (await scrypt(p, salt, 64)).toString('hex'); };
+const checkPassword = async (p, stored) => { const [salt, value] = String(stored).split(':'); const expected = Buffer.from(value || '', 'hex'), got = await scrypt(p, salt, 64); return expected.length === got.length && timingSafeEqual(got, expected); };
+const nobody = await makePassword(randomBytes(16).toString('hex'));
+const email = x => String(x || '').trim().toLowerCase().slice(0, 200);
+const goodPassword = p => { if (typeof p !== 'string' || p.length < 12 || p.length > 200) throw new Aviso('A senha precisa ter pelo menos 12 caracteres.'); return p; };
+/** Valida e calcula o hash fora da transação; devolve a função que grava dentro dela. */
+async function newUser(a, role) {
+  const mail = email(a.email), name = String(a.name || '').trim().slice(0, 100);
+  if (!name) throw new Aviso('Informe o nome.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) throw new Aviso('Informe um e-mail válido.');
+  const password = await makePassword(goodPassword(a.password));
+  return async shop => { const added = await query('INSERT INTO comanda.users(id,email,name,password,role,shop) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(email) DO NOTHING RETURNING id', [uid(), mail, name, password, role, shop]); if (!added.length) throw new Aviso('Este e-mail já está cadastrado.'); };
 }
-const getShop=id=>{const r=db.prepare('SELECT data FROM shops WHERE id=?').get(id);if(!r)throw Error('Estabelecimento inexistente.');return JSON.parse(r.data)};
-const save=s=>db.prepare('UPDATE shops SET data=? WHERE id=?').run(JSON.stringify(s),s.id);
-const audit=(u,action,shop)=>db.prepare('INSERT INTO platform_audit VALUES(?,?,?,?,?)').run(uid(),u.id,action,shop||null,new Date().toISOString());
-const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{let r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}};
-const cookie=(res,value,max)=>res.setHeader('Set-Cookie','sid='+value+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+max+(process.env.SECURE_COOKIE==='false'?'':'; Secure'));
-const session=req=>{const raw=req.headers.cookie?.match(/(?:^|;\s*)sid=([a-f0-9]{64})(?:;|$)/)?.[1];if(!raw)return null;return db.prepare('SELECT u.id,u.email,u.name,u.role,u.shop,s.token,s.support,s.expires FROM sessions s JOIN users u ON u.id=s.user WHERE s.token=? AND s.expires>?').get(hash(raw),Date.now())};
-const isRoot=u=>u.role==='super';
-const activeShop=u=>u.role==='super'?u.support:u.shop;
-function state(u){
- const id=activeShop(u);
- const me={id:u.id,name:u.name,email:u.email,role:u.role,support:u.support};
- if(isRoot(u)&&!id)return {me,shops:db.prepare('SELECT data FROM shops').all().map(r=>{const {id,name,active}=JSON.parse(r.data);return {id,name,active,users:db.prepare('SELECT count(*) AS n FROM users WHERE shop=?').get(id).n}}),platformAudit:db.prepare('SELECT action,shop,at FROM platform_audit ORDER BY at DESC LIMIT 100').all()};
- const s=getShop(id);if(!s.active&&!isRoot(u))throw Error('Estabelecimento suspenso.');
- if(isRoot(u)||u.role==='owner')s.users=db.prepare('SELECT id,name,email,role FROM users WHERE shop=?').all(id);
- else {s.users=[];s.audit=[];if(u.role!=='cashier')s.shifts=[];if(u.role==='kitchen'){s.checks=s.checks.filter(c=>c.status==='aberta').map(c=>({...c,name:'',token:'',payments:[],lines:c.lines.map(l=>({...l,price:0}))}));s.products=[];}}
- return {me,shop:s};
+await init();
+if (!await one("SELECT 1 FROM comanda.users WHERE role='super' LIMIT 1")) {
+  const {ROOT_EMAIL, ROOT_PASSWORD} = process.env;
+  if (!ROOT_EMAIL || !ROOT_PASSWORD || ROOT_PASSWORD.startsWith('CHANGE_TO')) throw Error('Configure ROOT_EMAIL e uma ROOT_PASSWORD própria antes de iniciar.');
+  await (await newUser({email: ROOT_EMAIL, password: ROOT_PASSWORD, name: 'ID System'}, 'super'))(null);
 }
-const reply=(res,status,obj)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
-const read=async req=>{let chunks=[],len=0;for await(const c of req){len+=c.length;if(len>65536)throw Error('Requisição grande demais.');chunks.push(c)}return JSON.parse(Buffer.concat(chunks).toString()||'{}')};
-const attempts=new Map();
-const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.svg':'image/svg+xml'};
-http.createServer(async(req,res)=>{
- res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
- try{
- const url=new URL(req.url,'http://localhost'),p=url.pathname;
- if(!p.startsWith('/api/')){
- if(!['GET','HEAD'].includes(req.method))return reply(res,405,{error:'Método inválido'});
- const file=p==='/'?'index.html':p.slice(1);if(!['index.html','style.css','app.mjs','core.mjs','manifest.webmanifest','icon.svg'].includes(file))return reply(res,404,{error:'Não encontrado'});
- const b=await readFile(resolve('public',file));res.writeHead(200,{'Content-Type':mime[extname(file)]||'application/manifest+json','Cache-Control':'no-cache'});return res.end(req.method==='HEAD'?undefined:b);
- }
- if(p==='/api/mode'&&req.method==='GET')return reply(res,200,{mode:'production'});
- if(p==='/api/guest'&&req.method==='GET'){const token=url.searchParams.get('token');if(!token||!/^[-a-f0-9]{36}$/.test(token))return reply(res,404,{error:'Comanda não encontrada'});for(const row of db.prepare('SELECT data FROM shops').all()){const result=guestView(JSON.parse(row.data),token);if(result)return reply(res,200,result)}return reply(res,404,{error:'Comanda encerrada ou inválida'});}
- if(req.method==='POST'){
- const origin=req.headers.origin;const expected=process.env.PUBLIC_ORIGIN||((process.env.SECURE_COOKIE==='false'?'http':'https')+'://'+req.headers.host);
- if(origin!==expected)return reply(res,403,{error:'Origem não autorizada.'});
- if(!String(req.headers['content-type']).startsWith('application/json'))return reply(res,415,{error:'Use JSON'});
- }
- if(p==='/api/login'&&req.method==='POST'){
- const a=await read(req),key=req.socket.remoteAddress||'unknown',now=Date.now();for(const [k,v] of attempts)if(v.until<now)attempts.delete(k);
- const count=attempts.get(key)||{n:0,until:now+600000};if(count.n>=15)return reply(res,429,{error:'Muitas tentativas. Aguarde 10 minutos.'});count.n++;attempts.set(key,count);
- const u=db.prepare('SELECT * FROM users WHERE email=?').get(email(a.email));if(!u||typeof a.password!=='string'||a.password.length>200||!verify(a.password,u.password))return reply(res,401,{error:'E-mail ou senha incorretos.'});
- if(u.shop&&!getShop(u.shop).active)return reply(res,403,{error:'Estabelecimento suspenso.'});
- attempts.delete(key);const token=randomBytes(32).toString('hex');db.prepare('DELETE FROM sessions WHERE expires<?').run(now);db.prepare('INSERT INTO sessions VALUES(?,?,?,NULL)').run(hash(token),u.id,now+12*3600000);cookie(res,token,43200);return reply(res,200,{ok:true});
- }
- const u=session(req);if(!u)return reply(res,401,{error:'Entre na sua conta.'});
- if(p==='/api/state'&&req.method==='GET')return reply(res,200,state(u));
- if(req.method!=='POST')return reply(res,405,{error:'Método inválido'});
- const a=await read(req);
- if(p==='/api/logout'){tx(()=>{if(u.support)audit(u,'saida_suporte',u.support);db.prepare('DELETE FROM sessions WHERE token=?').run(u.token)});cookie(res,'',0);return reply(res,200,{ok:true})}
- if(p==='/api/password'){if(typeof a.old!=='string'||a.old.length>200||!verify(a.old,db.prepare('SELECT password FROM users WHERE id=?').get(u.id).password))throw Error('Senha atual incorreta.');if(typeof a.password!=='string'||a.password.length<12||a.password.length>200)throw Error('Use pelo menos 12 caracteres.');tx(()=>{db.prepare('UPDATE users SET password=? WHERE id=?').run(pw(a.password),u.id);db.prepare('DELETE FROM sessions WHERE user=? AND token<>?').run(u.id,u.token)});return reply(res,200,{ok:true})}
- if(p==='/api/platform'){
- if(!isRoot(u))return reply(res,403,{error:'Sem permissão.'});
- tx(()=>{switch(a.type){
- case 'create':{if(!String(a.shop||'').trim())throw Error('Informe o nome da empresa.');const s=newShop(String(a.shop).trim().slice(0,100));db.prepare('INSERT INTO shops VALUES(?,?)').run(s.id,JSON.stringify(s));userAdd(a,'owner',s.id);audit(u,'empresa_criada',s.id);break;}
- case 'toggle':{const s=getShop(a.shop);s.active=!s.active;save(s);if(!s.active)db.prepare('DELETE FROM sessions WHERE user IN (SELECT id FROM users WHERE shop=?)').run(s.id);audit(u,s.active?'empresa_ativada':'empresa_suspensa',s.id);break;}
- case 'enter':{const s=getShop(a.shop);if(!s.active)throw Error('Ative a empresa antes de entrar.');if(u.support)audit(u,'saida_suporte',u.support);db.prepare('UPDATE sessions SET support=? WHERE token=?').run(s.id,u.token);audit(u,'entrada_suporte',s.id);break;}
- case 'exit':if(u.support)audit(u,'saida_suporte',u.support);db.prepare('UPDATE sessions SET support=NULL WHERE token=?').run(u.token);break;
- default:throw Error('Operação inválida.');}});return reply(res,200,{ok:true});}
- if(p==='/api/team'){
- const id=activeShop(u);if(!id||(!isRoot(u)&&u.role!=='owner'))return reply(res,403,{error:'Sem permissão.'});
- tx(()=>{const s=getShop(id);if(!s.active)throw Error('Estabelecimento suspenso.');if(!['attendant','kitchen','cashier','owner'].includes(a.role))throw Error('Perfil inválido.');userAdd(a,a.role,id);s.audit.unshift({id:uid(),at:new Date().toISOString(),actor:u.name,type:'usuario_criado',details:a.role});save(s);if(isRoot(u))audit(u,'usuario_criado',id)});return reply(res,200,{ok:true});}
- if(p==='/api/action'){const id=activeShop(u);if(!id)return reply(res,403,{error:'Selecione um estabelecimento.'});tx(()=>{const s=getShop(id);if(s.version!==a.version)throw Error('Dados atualizados por outra pessoa. Recarregue e tente novamente.');apply(s,a,isRoot(u)?'owner':u.role,isRoot(u)?'ID System · suporte':u.name);save(s);if(isRoot(u))audit(u,a.type,id)});return reply(res,200,{ok:true});}
- return reply(res,404,{error:'Não encontrado'});
- }catch(e){console.error('Falha de operação:',e.message);if(res.headersSent)return res.end();reply(res,400,{error:e.code?.startsWith('SQLITE')?'Não foi possível salvar a operação.':String(e.message).slice(0,250)})}
-}).listen(Number(process.env.PORT||3000),'0.0.0.0',()=>console.log('ID Comanda iniciado'));
+const cookie = (res, value, seconds) => res.setHeader('Set-Cookie', 'sid=' + value + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + seconds + (insecure ? '' : '; Secure'));
+const findSession = token => one('SELECT u.id,u.email,u.name,u.role,u.shop,s.token,s.support FROM comanda.sessions s JOIN comanda.users u ON u.id=s.user_id WHERE s.token=$1 AND s.expires>$2 AND u.active', [token, Date.now()]);
+const session = async req => { const raw = req.headers.cookie?.match(/(?:^|;\s*)sid=([a-f0-9]{64})(?:;|$)/)?.[1]; return raw ? findSession(sha(raw)) : null; };
+const isRoot = u => u.role === 'super';
+const shopOf = u => isRoot(u) ? u.support : u.shop;
+const roleOf = u => isRoot(u) ? 'owner' : u.role;
+const actorOf = u => isRoot(u) ? 'ID System (suporte)' : u.name;
+const audit = (u, action, shop) => query('INSERT INTO comanda.platform_audit VALUES($1,$2,$3,$4,$5)', [uid(), u.id, action, shop || null, new Date().toISOString()]);
+const shopAudit = (s, u, type, details) => s.audit.unshift({id: uid(), at: new Date().toISOString(), actor: actorOf(u), type, details});
+
+/* ---------- Limite de tentativas de login ---------- */
+const attempts = new Map();
+const privateIp = ip => /^(::1$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|f[cd])/i.test(ip);
+/** Atrás do proxy (Coolify/Traefik) o IP real é o último de X-Forwarded-For; exposto direto, o cabeçalho é ignorado. */
+function clientIp(req) {
+  const direct = (req.socket.remoteAddress || '').replace(/^::ffff:/, ''), forwarded = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
+  return privateIp(direct) && forwarded ? forwarded : direct;
+}
+function blocked(key, limit) { const x = attempts.get(key); return !!x && x.until > Date.now() && x.n >= limit; }
+function countAttempt(key) { const x = attempts.get(key); if (x && x.until > Date.now()) x.n++; else attempts.set(key, {n: 1, until: Date.now() + 600000}); }
+
+/* ---------- Respostas e arquivos ---------- */
+const reply = (res, status, obj) => { res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'}); res.end(JSON.stringify(obj)); };
+async function body(req) {
+  const chunks = []; let size = 0;
+  for await (const c of req) { size += c.length; if (size > 65536) throw new Aviso('Pedido grande demais.'); chunks.push(c); }
+  const raw = Buffer.concat(chunks).toString() || '{}';
+  if (raw.includes('\\u0000')) throw new Aviso('Pedido inválido.'); // o PostgreSQL não guarda esse caractere
+  let parsed; try { parsed = JSON.parse(raw); } catch { throw new Aviso('Pedido inválido.'); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Aviso('Pedido inválido.');
+  return parsed;
+}
+const mime = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff': 'font/woff', '.webmanifest': 'application/manifest+json'};
+const publicDir = join(import.meta.dirname, 'public');
+const files = new Map(readdirSync(publicDir).filter(f => mime[extname(f)]).map(f => { const data = readFileSync(join(publicDir, f)), type = mime[extname(f)]; return ['/' + f, {data, type, gzip: /text|json|svg/.test(type) ? gzipSync(data) : null, etag: '"' + sha(data).slice(0, 20) + '"'}]; }));
+const index = files.get('/index.html');
+const guestHtml = Buffer.from(index.data.toString().replace('<title>', '<meta name="robots" content="noindex"><meta property="og:title" content="Sua comanda"><meta property="og:description" content="Acompanhe seus pedidos e o valor da conta em tempo real."><title>'));
+const guestIndex = {...index, data: guestHtml, gzip: gzipSync(guestHtml), etag: '"' + sha(guestHtml).slice(0, 20) + '"'};
+function sendFile(req, res, f) {
+  const headers = {'Content-Type': f.type, 'Cache-Control': 'no-cache', ETag: f.etag, Vary: 'Accept-Encoding'};
+  if (req.headers['if-none-match'] === f.etag) { res.writeHead(304, headers); return res.end(); }
+  const zip = f.gzip && /\bgzip\b/.test(req.headers['accept-encoding'] || ''), data = zip ? f.gzip : f.data;
+  res.writeHead(200, {...headers, 'Content-Length': data.length, ...(zip ? {'Content-Encoding': 'gzip'} : {})});
+  res.end(req.method === 'HEAD' ? undefined : data);
+}
+
+/* ---------- Dados para a tela ---------- */
+const weeks = new Map();
+async function weekOf(s) {
+  const [from, to] = period('7'), key = s.version + to, hit = weeks.get(s.id);
+  if (hit?.key === key) return hit.value;
+  const value = report(await checksSince(s, from), from, to);
+  weeks.set(s.id, {key, value});
+  return value;
+}
+async function state(u) {
+  const id = shopOf(u), me = {id: u.id, name: u.name, email: u.email, role: u.role, support: u.support};
+  if (!id) return {me,
+    shops: await query("SELECT s.id, s.data->>'name' AS name, (s.data->>'active')::boolean AS active, (SELECT count(*) FROM comanda.users WHERE shop=s.id AND active) AS users FROM comanda.shops s ORDER BY lower(s.data->>'name')"),
+    platformAudit: await query("SELECT a.action,a.at,s.data->>'name' AS shop FROM comanda.platform_audit a LEFT JOIN comanda.shops s ON s.id=a.shop ORDER BY a.at DESC LIMIT 100")};
+  const s = await getShop(id), role = roleOf(u);
+  if (!s || (!s.active && !isRoot(u))) throw new Aviso('Estabelecimento suspenso. Fale com o suporte.');
+  if (role === 'owner') s.users = await query('SELECT id,name,email,role,active FROM comanda.users WHERE shop=$1 ORDER BY active DESC, lower(name)', [id]);
+  const shop = shopView(s, role);
+  if (role !== 'kitchen') { const messages = await wa.lastMessages(id); for (const c of shop.checks) if (c.status === 'aberta') c.wa = messages[c.id] || null; }
+  if (role === 'owner') shop.week = await weekOf(s);
+  return {me, shop, whatsapp: wa.configured};
+}
+
+const server = http.createServer(async (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+  if (!insecure) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+  try {
+    const target = new URL('http://local' + (req.url.startsWith('/') ? req.url.replace(/^\/+/, '/') : '/')), p = target.pathname, get = req.method === 'GET';
+    if (!p.startsWith('/api/')) {
+      if (!get && req.method !== 'HEAD') return reply(res, 405, {error: 'Método inválido.'});
+      if (/^\/c\/[-a-f0-9]{36}$/.test(p)) return sendFile(req, res, guestIndex);
+      const f = files.get(p === '/' ? '/index.html' : p);
+      return f ? sendFile(req, res, f) : reply(res, 404, {error: 'Não encontrado.'});
+    }
+    if (p === '/api/health' && get) { await one('SELECT 1'); return reply(res, 200, {ok: true}); }
+    if (p === '/api/mode' && get) return reply(res, 200, {mode: 'production'});
+
+    /* Cliente, pelo link da comanda */
+    if ((p === '/api/guest' || p === '/api/guest/events') && get) {
+      const token = target.searchParams.get('token') || '';
+      const link = /^[-a-f0-9]{36}$/.test(token) ? await one('SELECT shop,check_id,open FROM comanda.links WHERE token=$1', [token]) : null;
+      if (!link) return reply(res, 404, {error: 'Link inválido.'});
+      const view = link.open ? guestView(await getShop(link.shop), token) : null;
+      if (!view) return reply(res, 410, {error: 'Comanda encerrada.'});
+      if (p === '/api/guest') return reply(res, 200, view);
+      const valid = async () => !!await one("SELECT 1 FROM comanda.links l JOIN comanda.shops s ON s.id=l.shop WHERE l.token=$1 AND l.open AND (s.data->>'active')::boolean", [token]);
+      if (!live.joinGuest(link.check_id, res, valid)) return reply(res, 429, {error: 'Muitas telas abertas neste link.'});
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const expected = publicOrigin || (insecure ? 'http' : 'https') + '://' + req.headers.host;
+      if (req.headers.origin !== expected) return reply(res, 403, {error: 'Endereço não autorizado. Confira PUBLIC_ORIGIN.'});
+      if (!String(req.headers['content-type']).startsWith('application/json')) return reply(res, 415, {error: 'Pedido inválido.'});
+    }
+    if (p === '/api/login' && req.method === 'POST') {
+      const a = await body(req), mail = email(a.email), ip = clientIp(req), byIp = 'ip ' + ip, byUser = 'usuario ' + ip + ' ' + mail;
+      if (blocked(byIp, 60) || blocked(byUser, 10)) return reply(res, 429, {error: 'Muitas tentativas. Aguarde 10 minutos.'});
+      const u = await one('SELECT * FROM comanda.users WHERE email=$1 AND active', [mail]);
+      const ok = await checkPassword(typeof a.password === 'string' ? a.password.slice(0, 200) : '', u?.password || nobody);
+      if (!u || !ok) { countAttempt(byIp); countAttempt(byUser); return reply(res, 401, {error: 'E-mail ou senha incorretos.'}); }
+      if (u.shop && !(await getShop(u.shop))?.active) return reply(res, 403, {error: 'Estabelecimento suspenso. Fale com o suporte.'});
+      attempts.delete(byUser);
+      const token = randomBytes(32).toString('hex');
+      await query('INSERT INTO comanda.sessions VALUES($1,$2,$3,NULL)', [sha(token), u.id, Date.now() + HOURS12]);
+      cookie(res, token, HOURS12 / 1000);
+      return reply(res, 200, {ok: true});
+    }
+
+    const u = await session(req);
+    if (!u) return reply(res, 401, {error: 'Entre na sua conta.'});
+    const shopId = shopOf(u), role = roleOf(u);
+    const ownShop = async lock => { const s = shopId && await getShop(shopId, lock); if (!s) throw new Aviso('Selecione um estabelecimento.'); if (!s.active) throw new Aviso('Estabelecimento suspenso.'); return s; };
+    if (get) {
+      if (p === '/api/state') return reply(res, 200, await state(u));
+      if (p === '/api/events' && shopId) return live.joinStaff(shopId, res, async () => { const x = await findSession(u.token); return !!x && shopOf(x) === shopId; });
+      if (p === '/api/report') {
+        if (!['owner', 'cashier'].includes(role)) return reply(res, 403, {error: 'Sem permissão.'});
+        const [from, to] = period(target.searchParams.get('periodo'));
+        return reply(res, 200, report(await checksSince(await ownShop(), from), from, to));
+      }
+      if (p === '/api/whatsapp') { if (role !== 'owner') return reply(res, 403, {error: 'Sem permissão.'}); await ownShop(); return reply(res, 200, await wa.connection(shopId)); }
+      return reply(res, 404, {error: 'Não encontrado.'});
+    }
+    if (req.method !== 'POST') return reply(res, 405, {error: 'Método inválido.'});
+    const a = await body(req);
+
+    if (p === '/api/logout') {
+      await tx(async () => { if (u.support) await audit(u, 'saida_suporte', u.support); await query('DELETE FROM comanda.sessions WHERE token=$1', [u.token]); });
+      cookie(res, '', 0); return reply(res, 200, {ok: true});
+    }
+    if (p === '/api/password') {
+      const key = 'senha ' + u.id;
+      if (blocked(key, 10)) return reply(res, 429, {error: 'Muitas tentativas. Aguarde 10 minutos.'});
+      if (typeof a.old !== 'string' || a.old.length > 200 || !await checkPassword(a.old, (await one('SELECT password FROM comanda.users WHERE id=$1', [u.id])).password)) { countAttempt(key); throw new Aviso('A senha atual não confere.'); }
+      const password = await makePassword(goodPassword(a.password));
+      await tx(async () => { await query('UPDATE comanda.users SET password=$1 WHERE id=$2', [password, u.id]); await query('DELETE FROM comanda.sessions WHERE user_id=$1 AND token<>$2', [u.id, u.token]); });
+      return reply(res, 200, {ok: true});
+    }
+    if (p === '/api/platform') {
+      if (!isRoot(u)) return reply(res, 403, {error: 'Sem permissão.'});
+      const target = async () => { const s = await getShop(String(a.shop), true); if (!s) throw new Aviso('Estabelecimento não encontrado.'); return s; };
+      const enter = async shop => { if (u.support) await audit(u, 'saida_suporte', u.support); await query('UPDATE comanda.sessions SET support=$1 WHERE token=$2', [shop, u.token]); };
+      if (a.type === 'create') {
+        const name = String(a.shop || '').trim().slice(0, 100); if (!name) throw new Aviso('Informe o nome da empresa.');
+        const save = await newUser(a, 'owner'), s = newShop(name);
+        await tx(async () => { await insertShop(s); await save(s.id); await audit(u, 'empresa_criada', s.id); });
+      } else if (a.type === 'toggle') {
+        const s = await tx(async () => { const s = await target(); s.active = !s.active; s.version++; await saveShop(s); if (!s.active) await query('DELETE FROM comanda.sessions WHERE user_id IN (SELECT id FROM comanda.users WHERE shop=$1)', [s.id]); await audit(u, s.active ? 'empresa_ativada' : 'empresa_suspensa', s.id); return s; });
+        live.publish(s.id, '*');
+      } else if (a.type === 'enter') await tx(async () => { const s = await target(); if (!s.active) throw new Aviso('Ative a empresa antes de entrar.'); await enter(s.id); await audit(u, 'entrada_suporte', s.id); });
+      else if (a.type === 'exit') await tx(() => enter(null));
+      else throw new Aviso('Operação inválida.');
+      return reply(res, 200, {ok: true});
+    }
+    if (p === '/api/team') {
+      if (role !== 'owner' || !shopId) return reply(res, 403, {error: 'Sem permissão.'});
+      const type = a.type || 'create';
+      const member = async () => { const m = await one('SELECT * FROM comanda.users WHERE id=$1 AND shop=$2', [String(a.id), shopId]); if (!m) throw new Aviso('Usuário não encontrado.'); return m; };
+      if (type === 'create') {
+        if (!['attendant', 'kitchen', 'cashier', 'owner'].includes(a.role)) throw new Aviso('Escolha a função.');
+        const save = await newUser(a, a.role);
+        await tx(async () => { const s = await ownShop(true); await save(shopId); shopAudit(s, u, 'usuario_criado', String(a.name).trim().slice(0, 100)); await saveShop(s); });
+      } else if (type === 'toggle') await tx(async () => {
+        const s = await ownShop(true), m = await member();
+        if (m.id === u.id) throw new Aviso('Você não pode desativar o próprio acesso.');
+        if (m.active && m.role === 'owner' && (await one("SELECT count(*) AS n FROM comanda.users WHERE shop=$1 AND role='owner' AND active", [shopId])).n < 2) throw new Aviso('A loja precisa de pelo menos um administrador ativo.');
+        await query('UPDATE comanda.users SET active=$1 WHERE id=$2', [!m.active, m.id]); await query('DELETE FROM comanda.sessions WHERE user_id=$1', [m.id]);
+        shopAudit(s, u, m.active ? 'usuario_desativado' : 'usuario_ativado', m.name); await saveShop(s);
+      });
+      else if (type === 'password') {
+        const password = await makePassword(goodPassword(a.password));
+        await tx(async () => { const s = await ownShop(true), m = await member(); if (m.id === u.id) throw new Aviso('Para a sua conta, use “Alterar senha”.'); await query('UPDATE comanda.users SET password=$1 WHERE id=$2', [password, m.id]); await query('DELETE FROM comanda.sessions WHERE user_id=$1', [m.id]); shopAudit(s, u, 'senha_redefinida', m.name); await saveShop(s); });
+      } else throw new Aviso('Operação inválida.');
+      if (isRoot(u)) await audit(u, 'equipe_alterada', shopId);
+      live.publish(shopId);
+      return reply(res, 200, {ok: true});
+    }
+    if (p === '/api/whatsapp') {
+      await ownShop();
+      if (a.type === 'resend') {
+        if (!can(role, 'contact')) return reply(res, 403, {error: 'Sem permissão.'});
+        await tx(async () => {
+          const s = await getShop(shopId, true), c = s.checks.find(c => c.id === a.check && c.status === 'aberta');
+          if (!c) throw new Aviso('Esta comanda já foi fechada.');
+          if (!c.phone) throw new Aviso('Coloque o WhatsApp do cliente primeiro.');
+          if (!wa.configured) throw new Aviso('O envio automático ainda não foi configurado.');
+          const last = (await wa.lastMessages(shopId))[c.id];
+          if (last && ['fila', 'enviando', 'enviado'].includes(last.status) && last.phone === c.phone && Date.now() - last.at < 30000) throw new Aviso('Acabou de ser enviado. Aguarde um pouco para reenviar.');
+          await wa.enqueue(s, c, req.headers.origin);
+        });
+        wa.pump(); live.publish(shopId);
+        return reply(res, 200, {ok: true});
+      }
+      if (role !== 'owner') return reply(res, 403, {error: 'Sem permissão.'});
+      if (a.type === 'connect') return reply(res, 200, await wa.connect(shopId));
+      if (a.type === 'disconnect') { await wa.disconnect(shopId); return reply(res, 200, {ok: true}); }
+      throw new Aviso('Operação inválida.');
+    }
+    if (p === '/api/action') {
+      const done = await tx(async () => {
+        const s = await ownShop(true), repeated = await previousOp(a.op);
+        if (repeated) return {check: repeated.check_id};
+        const before = s.checks.find(c => c.id === a.check), token = before?.token;
+        apply(s, a, role, actorOf(u));
+        const c = s.checks.find(c => c.id === a.check);
+        if (c) {
+          await syncLink(s, c);
+          if (c.status !== 'aberta') await wa.cancelPending(c.id);
+          else if (a.type === 'open' ? s.settings.waAuto : a.type === 'contact' && (c.token !== token || !(await wa.lastMessages(shopId))[c.id])) await wa.enqueue(s, c, req.headers.origin);
+          if (a.type === 'contact' && !c.phone) await wa.cancelPending(c.id);
+        }
+        await saveShop(s);
+        await recordOp(a.op, c?.id);
+        if (isRoot(u)) await audit(u, a.type, shopId);
+        return {check: c?.id};
+      });
+      live.publish(shopId, ['rename', 'tableEdit'].includes(a.type) ? '*' : done.check);
+      wa.pump();
+      return reply(res, 200, {ok: true, check: done.check});
+    }
+    return reply(res, 404, {error: 'Não encontrado.'});
+  } catch (e) {
+    if (res.headersSent) return res.end();
+    if (e instanceof Aviso) return reply(res, 400, {error: e.message});
+    console.error('Erro interno:', req.method, req.url.split('?')[0].replace(/^\/c\/.*/, '/c/…'), e);
+    reply(res, 500, {error: 'Não foi possível concluir. Tente de novo.'});
+  }
+});
+await cleanup();
+setInterval(() => { cleanup().catch(e => console.error('Limpeza:', e.message)); for (const [k, v] of attempts) if (v.until < Date.now()) attempts.delete(k); }, 3600000).unref();
+wa.start();
+server.listen(Number(process.env.PORT || 3000), '0.0.0.0', () => console.log('ID Comanda iniciado'));
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { live.closeAll(); server.close(() => { end(); process.exit(0); }); setTimeout(() => process.exit(0), 5000).unref(); });

@@ -1,97 +1,272 @@
-import {newShop,apply,total,paid,due,openShift,cashExpected,guestView,methods,today,uid} from './core.mjs';
-const app=document.querySelector('#app'),modal=document.querySelector('#modal'),toast=document.querySelector('#toast');
-const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const brl=n=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(n/100);
-const date=v=>new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short',timeZone:'America/Sao_Paulo'}).format(new Date(v));
-const cents=v=>Math.round(Number(String(v).replace(',','.'))*100);
-const lab={owner:'Administrador',attendant:'Atendente',kitchen:'Cozinha',cashier:'Caixa',super:'Super Admin',pendente:'Recebido',preparando:'Em preparo',pronto:'Pronto',entregue:'Entregue',cancelado:'Cancelado',aberta:'Aberta',fechada:'Fechada',open:'Comanda aberta',add:'Item lançado',stage:'Etapa atualizada',cancelLine:'Item cancelado',pay:'Pagamento registrado',close:'Comanda fechada',product:'Produto atualizado',table:'Mesa adicionada',shiftOpen:'Caixa aberto',shiftClose:'Caixa fechado',movement:'Movimento de caixa',rename:'Nome atualizado',usuario_criado:'Usuário criado',empresa_criada:'Empresa criada',empresa_suspensa:'Empresa suspensa',empresa_ativada:'Empresa ativada',entrada_suporte:'Entrada em suporte',saida_suporte:'Saída de suporte'};
-const paths={home:'M3 10 12 3l9 7v10h-6v-6H9v6H3z',tables:'M3 7h18v8H3zM6 15v5m12-5v5M6 4v3m12-3v3',checks:'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',kitchen:'M4 15h16M5 15a7 7 0 0 1 14 0M12 5v2M3 18h18',menu:'M4 5h16v14H4zM8 9h8M8 13h8M8 16h5',cash:'M3 6h18v12H3zM12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6M5 9v6m14-6v6',reports:'M4 20h16M7 17v-5m5 5V5m5 12v-8',team:'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21v-3a8 8 0 0 1 16 0v3',settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2',platform:'M3 21V8l9-5 9 5v13M8 21v-6h8v6M8 10h2m4 0h2'};
-const icon=k=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+(paths[k]||paths.home)+'"/></svg>';
-const logo='<div class="logo"><span class="mark">C</span>ID Comanda</div>';
-const btn=(label,action,id='',cl='')=>'<button type="button" class="btn '+cl+'" data-act="'+e(action)+'" data-id="'+e(id)+'">'+e(label)+'</button>';
-const field=(label,name,type='text',value='',extra='')=>'<label class="field">'+e(label)+'<input name="'+e(name)+'" type="'+type+'" value="'+e(value)+'" '+extra+'></label>';
-const select=(label,name,options,value='')=>'<label class="field">'+e(label)+'<select name="'+e(name)+'">'+options.map(([v,n])=>'<option value="'+e(v)+'" '+(value===v?'selected':'')+'>'+e(n)+'</option>').join('')+'</select></label>';
-const priceField=(label,name,value='')=>field(label,name,'number',value,'min="0" step="0.01" required');
-const empty=t=>'<div class="empty">'+e(t)+'</div>';
-const heading=(title,desc,action='')=>'<div class="heading"><div><div class="sub">ID COMANDA / OPERAÇÃO</div><h1>'+e(title)+'</h1><p>'+e(desc)+'</p></div>'+action+'</div>';
-const metric=(label,v,detail='',count=false)=>'<div class="card"><div class="label">'+e(label)+'</div><div class="metric count" '+(count?'data-count="'+v+'"':'')+'>'+e(count?brl(v):v)+'</div><div class="muted tiny" style="margin-top:7px">'+e(detail)+'</div></div>';
-const status=s=>'<span class="pill '+e(s)+'">'+e(lab[s]||s)+'</span>';
-let mode='demo',data=null,view='home',chosen=null,category='Todos',query='',loading=false,guestToken=new URLSearchParams(location.search).get('comanda');
-let demo;const demoKey='idcomanda-v1';
-function demoLoad(){try{const x=JSON.parse(localStorage.getItem(demoKey));if(x?.shops?.length)return x}catch{}const s=newShop('Espetaria do Bairro',true);s.users=[{id:uid(),name:'Proprietário',email:'demo@example.com',role:'owner'}];return {shops:[s],selected:s.id,root:false,audit:[]}}
-function persist(){localStorage.setItem(demoKey,JSON.stringify(demo))}
-function demoState(){data=demo.root&&!demo.selected?{me:{name:'ID System',role:'super'},shops:demo.shops.map(s=>({id:s.id,name:s.name,active:s.active,users:s.users.length})),platformAudit:demo.audit}:{me:{name:demo.root?'ID System':'Proprietário',role:demo.root?'super':'owner',support:demo.root?demo.selected:null},shop:demo.shops.find(s=>s.id===demo.selected)}}
-async function api(path,body){const r=await fetch('/api/'+path,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let j;try{j=await r.json()}catch{throw Error('Servidor indisponível.')}if(!r.ok)throw Object.assign(Error(j.error||'Falha na operação.'),{status:r.status});return j}
-function flash(t){toast.textContent=t;toast.style.display='block';clearTimeout(flash.timer);flash.timer=setTimeout(()=>toast.style.display='none',3500)}
-function setTheme(){try{document.documentElement.dataset.theme=localStorage.getItem('comanda-theme')|| (matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light')}catch{}}
-function switchTheme(){document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark';localStorage.setItem('comanda-theme',document.documentElement.dataset.theme)}
-async function refresh(){if(mode==='demo')demoState();else {try{data=await api('state')}catch(err){if(err.status===401)data=null;else throw err}}render()}
-async function mutate(a){if(loading)return;loading=true;try{if(mode==='demo'){const s=demo.shops.find(x=>x.id===demo.selected);apply(s,a);persist();}else await api('action',{...a,version:data.shop.version});await refresh();modal.close();flash('Alteração salva.')}catch(err){flash(err.message);if(mode==='production')try{await refresh()}catch{}}finally{loading=false}}
-function prompt(title,fields,callback,submit='Salvar'){modal.innerHTML='<div class="row"><h2>'+e(title)+'</h2>'+btn('×','dismiss','','small')+'</div><form>'+fields+'<div class="actions">'+btn('Cancelar','dismiss')+'<button class="btn primary" type="submit">'+e(submit)+'</button></div></form>';modal.querySelector('form').onsubmit=async ev=>{ev.preventDefault();const b=ev.submitter;b.disabled=true;try{await callback(Object.fromEntries(new FormData(ev.target)));}catch(err){flash(err.message)}finally{b.disabled=false}};modal.showModal()}
-const shop=()=>data?.shop;const role=()=>data?.me.role==='super'?'owner':data?.me.role;
-const owner=()=>role()==='owner',canPay=()=>['owner','cashier'].includes(role()),canAdd=()=>['owner','attendant'].includes(role()),canStage=()=>['owner','kitchen'].includes(role());
-const current=()=>shop()?.checks.find(c=>c.id===chosen);
-const tabs=[['home','Visão geral'],['tables','Mesas e comandas'],['kitchen','Cozinha'],['menu','Cardápio'],['cash','Caixa'],['reports','Relatórios'],['team','Equipe'],['settings','Configurações']];
-function navItems(){if(!shop())return [['platform','Estabelecimentos'],['reports','Histórico interno'],['settings','Conta']];if(role()==='attendant')return tabs.filter(([k])=>['tables','settings'].includes(k));if(role()==='kitchen')return tabs.filter(([k])=>['kitchen','settings'].includes(k));if(role()==='cashier')return tabs.filter(([k])=>['tables','cash','reports','settings'].includes(k));return tabs}
-const nav=()=>navItems().map(([k,n])=>'<button data-act="nav" data-id="'+k+'" class="'+(view===k?'active':'')+'">'+icon(k)+'<span>'+e(n)+'</span></button>').join('');
-function animate(){if(matchMedia('(prefers-reduced-motion:reduce)').matches)return;for(const el of app.querySelectorAll('[data-count]')){const n=Number(el.dataset.count),start=performance.now();function tick(t){if(!el.isConnected)return;const p=Math.min(1,(t-start)/400);el.textContent=brl(Math.round(n*(1-(1-p)**3)));if(p<1)requestAnimationFrame(tick)}requestAnimationFrame(tick)}}
-function render(){if(guestToken)return renderGuest();if(!data)return login();if(!navItems().some(([k])=>k===view))view=navItems()[0][0];const s=shop();const section=({home:dashboard,tables:tables,kitchen:kitchen,menu:menu,cash:cash,reports:reports,team:team,settings:settings,platform:platform})[view]();
-app.innerHTML='<div class="shell"><aside class="side">'+logo+'<div><div class="sub">'+(s?'Estabelecimento':'ID System')+'</div><div class="shop-select" style="margin-top:8px">'+e(s?.name||'Plataforma')+'</div></div><nav class="nav">'+nav()+'</nav><div class="user">'+e(data.me.name)+'<br>'+e(lab[data.me.role])+'<div class="actions" style="margin-top:10px">'+(data.me.support?btn('Sair do suporte','exit','','small'):mode==='production'?btn('Sair','logout','','small'):'')+(mode==='demo'&&!demo.root?btn('Super Admin','super','','small'):'')+'</div></div></aside><main class="main"><header class="top"><div class="meta"><span class="badge"><i class="dot"></i>'+e(s?.name||'Super Admin')+'</span>'+(mode==='demo'?'<span class="badge demo">DEMONSTRAÇÃO · dados neste navegador</span>':'')+'</div><div class="actions">'+(data.me.support?btn('Voltar','exit','','small'):mode==='demo'&&!demo.root?btn('Super Admin','super','','small'):mode==='demo'?btn('Modo loja','demoShop','','small'):'')+btn('◐ Tema','theme','','small')+'</div></header>'+section+'</main><nav class="mobile-nav">'+nav()+'</nav></div>';animate()}
-function login(){app.innerHTML='<div class="login">'+logo+'<div class="panel" style="margin-top:22px"><div class="sub">Acesso seguro</div><h1>Bem-vindo de volta.</h1><p class="muted">Entre para gerenciar sua operação.</p><form id="login">'+field('E-mail','email','email','','required autocomplete="username"')+field('Senha','password','password','','required autocomplete="current-password"')+'<button class="btn primary" type="submit" style="width:100%">Entrar</button></form></div></div>';document.querySelector('#login').onsubmit=async ev=>{ev.preventDefault();ev.submitter.disabled=true;try{await api('login',Object.fromEntries(new FormData(ev.target)));await refresh()}catch(err){flash(err.message);ev.submitter.disabled=false}}}
-const active=()=>shop().checks.filter(c=>c.status==='aberta');
-const tableName=c=>shop().tables.find(t=>t.id===c.table)?.name||'Mesa';
-function dailyPayments(){return shop().checks.flatMap(c=>c.payments).filter(p=>day(p.at)===today())}
-const day=v=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(v));
-function dashboard(){const s=shop(),a=active(),payments=dailyPayments(),revenue=payments.reduce((n,p)=>n+p.amount,0),pending=a.flatMap(c=>c.lines).filter(l=>['pendente','preparando'].includes(l.status)).length;
-return heading('Controle do salão','Acompanhe tudo o que acontece na sua espetaria.',btn('+ Abrir comanda','new','','primary'))+'<section class="grid">'+metric('Recebido hoje',revenue,'Todos os meios registrados',true)+metric('Comandas abertas',a.length,s.tables.length+' mesas cadastradas')+metric('Em preparo',pending,'Itens para a cozinha')+metric('A receber',a.reduce((n,c)=>n+due(c),0),'Saldo das comandas abertas',true)+'</section><div class="split"><section class="panel"><div class="row"><h2>Mapa de mesas</h2>'+btn('Ver salão','nav','tables','small')+'</div>'+tableGrid()+'</section><section class="panel"><div class="row"><h2>Movimento de hoje</h2><span class="badge">Recebimentos</span></div>'+methods.map(m=>'<div class="line"><span>'+m+'</span><strong>'+brl(payments.filter(p=>p.method===m).reduce((n,p)=>n+p.amount,0))+'</strong></div>').join('')+chart()+'<div class="hr"></div><h2>Comandas recentes</h2>'+ (a.length?a.slice(-5).reverse().map(c=>'<div class="line"><div><strong>'+e(tableName(c))+'</strong><small>'+e(date(c.openedAt))+'</small></div>'+btn(brl(due(c)),'select',c.id,'small')+'</div>').join(''):empty('Nenhuma comanda aberta.'))+'</section></div>'}
-function tableGrid(){return '<div class="tables">'+shop().tables.map(t=>{const c=active().find(x=>x.table===t.id);return '<button class="table '+(c?'occupied':'')+'" data-act="'+(c?'select':'openTable')+'" data-id="'+e(c?.id||t.id)+'"><span class="status">'+(c?'● Ocupada':'○ Livre')+'</span><strong>'+e(t.name)+'</strong><span class="tiny '+(c?'':'muted')+'">'+(c?brl(due(c))+' · '+c.lines.filter(l=>l.status!=='cancelado').length+' item(ns)':'Abrir comanda')+'</span></button>'}).join('')+'</div>'}
-function tables(){const c=current();if(c){const p=shop().products.filter(p=>p.active&&(category==='Todos'||p.category===category)&&p.name.toLowerCase().includes(query.toLowerCase()));const cats=['Todos',...new Set(shop().products.filter(p=>p.active).map(p=>p.category))];return heading(tableName(c)+(c.name?' · '+c.name:''),lab[c.status]+' · '+date(c.openedAt),btn('← Voltar às mesas','back'))+'<div class="split">'+(canAdd()&&c.status==='aberta'?'<section class="panel"><h2>Adicionar produtos</h2><input class="search" id="search" placeholder="Buscar no cardápio" value="'+e(query)+'" aria-label="Buscar produtos"><div class="filters">'+cats.map(x=>'<button class="'+(x===category?'active':'')+'" data-act="category" data-id="'+e(x)+'">'+e(x)+'</button>').join('')+'</div><div class="products">'+(p.length?p.map(x=>'<button class="product" data-act="add" data-id="'+e(x.id)+'"><div class="emoji">'+e(x.icon)+'</div><b>'+e(x.name)+'</b><span class="price">'+brl(x.price)+'　＋</span></button>').join(''):empty('Nenhum produto encontrado.'))+'</div></section>':'')+'<section class="panel"><div class="row"><h2>Resumo da comanda</h2>'+(c.status==='aberta'?btn('Link cliente','guestLink',c.id,'small'):'')+'</div>'+ (c.lines.length?c.lines.map(l=>'<div class="line"><div><strong>'+l.qty+'× '+e(l.name)+'</strong><small>'+e(l.note||'Sem observação')+' · '+brl(l.qty*l.price)+'</small>'+status(l.status)+'</div><div class="actions">'+(owner()&&c.status==='aberta'&&l.status!=='cancelado'?btn('Cancelar','cancel',l.id,'small danger'):'')+(canStage()&&c.status==='aberta'&&!['entregue','cancelado'].includes(l.status)?btn('Avançar','stage',l.id,'small'):'')+'</div></div>').join(''):empty('Adicione o primeiro item.'))+'<div class="totals"><div class="row"><span>Total</span><b>'+brl(total(c))+'</b></div><div class="row"><span>Já recebido</span><b>'+brl(paid(c))+'</b></div><div class="row"><span>Saldo a pagar</span><span class="big">'+brl(due(c))+'</span></div>'+c.payments.map(p=>'<div class="row tiny muted"><span>'+e(p.method)+'</span>'+brl(p.amount)+'</div>').join('')+(canPay()&&c.status==='aberta'?'<div class="actions">'+(due(c)>0?btn('Receber pagamento','pay',c.id,'primary'):'')+btn('Fechar comanda','close',c.id)+'</div>':'')+btn('Imprimir resumo','print')+'</div></section></div>'}return heading('Mesas e comandas','Escolha uma mesa livre ou continue um atendimento.',(canAdd()?btn('+ Nova comanda','new','','primary'):'')+(owner()?btn('+ Mesa','newTable'):'') )+'<section class="panel">'+tableGrid()+'</section><section class="panel" style="margin-top:16px"><h2>Últimas comandas fechadas</h2>'+ (shop().checks.filter(c=>c.status==='fechada').length?shop().checks.filter(c=>c.status==='fechada').slice(-20).reverse().map(c=>'<div class="line"><div><strong>'+e(tableName(c))+'</strong><small>'+e(date(c.closedAt))+'</small></div>'+btn(brl(total(c)),'select',c.id,'small')+'</div>').join(''):empty('As comandas finalizadas aparecem aqui.'))+'</section>'}
-function kitchen(){const statuses=['pendente','preparando','pronto'];return heading('Cozinha','Da chegada do pedido até a entrega à mesa.')+'<div class="board">'+statuses.map(st=>{const items=active().flatMap(c=>c.lines.filter(l=>l.status===st).map(l=>({c,l})));return '<section class="panel"><div class="row"><h2>'+e(lab[st])+'</h2><span class="badge">'+items.length+'</span></div>'+(items.length?items.map(({c,l})=>'<article class="ticket"><div class="row"><span class="badge">'+e(tableName(c))+'</span><span class="tiny muted">'+e(date(l.createdAt))+'</span></div><h3>'+l.qty+'× '+e(l.name)+'</h3><p class="muted tiny">'+e(l.note||'Sem observações')+'</p>'+btn(st==='pendente'?'Iniciar preparo':st==='preparando'?'Marcar pronto':'Marcar entregue','kstage',c.id+'|'+l.id,'primary')+'</article>').join(''):empty('Nenhum item nesta etapa.'))+'</section>'}).join('')+'</div>'}
-function menu(){return heading('Cardápio','Cadastre os produtos e controle a disponibilidade.',btn('+ Produto','product','','primary'))+'<section class="panel tablewrap"><table><thead><tr><th>Produto</th><th>Categoria</th><th>Preço</th><th>Disponibilidade</th><th></th></tr></thead><tbody>'+shop().products.map(p=>'<tr><td><b>'+e(p.icon)+' '+e(p.name)+'</b><div class="muted tiny">'+e(p.description)+'</div></td><td>'+e(p.category)+'</td><td>'+brl(p.price)+'</td><td>'+status(p.active?'pronto':'cancelado').replace(p.active?'Pronto':'Cancelado',p.active?'Disponível':'Pausado')+'</td><td>'+btn('Editar','product',p.id,'small')+'</td></tr>').join('')+'</tbody></table></section>'}
-function cash(){const s=shop(),shift=openShift(s);if(!shift)return heading('Caixa','Abra o caixa antes de receber os pagamentos.',btn('Abrir caixa','shiftOpen','','primary'))+'<div class="panel"><h2>Caixa fechado</h2>'+empty('Informe o saldo físico de abertura para iniciar o turno.')+'</div>'+shiftHistory();const ps=s.checks.flatMap(c=>c.payments).filter(p=>p.shift===shift.id);return heading('Caixa','Conferência do turno e recebimentos registrados.',btn('Fechar caixa','shiftClose','','primary'))+'<div class="notice">Saldo em espécie é dinheiro físico na gaveta. Pix e cartão não entram na sangria.</div><div class="grid">'+metric('Saldo em espécie',cashExpected(s,shift),'Disponível na gaveta',true)+metric('Pix',ps.filter(p=>p.method==='Pix').reduce((n,p)=>n+p.amount,0),'Registro manual',true)+metric('Cartão',ps.filter(p=>p.method==='Cartão').reduce((n,p)=>n+p.amount,0),'Registro manual',true)+metric('Recebimentos',ps.reduce((n,p)=>n+p.amount,0),'Total do turno',true)+'</div><div class="panel"><div class="row"><h2>Movimentações</h2><div class="actions">'+btn('Suprimento','movement','suprimento')+btn('Sangria','movement','sangria')+'</div></div><div class="line"><span>Saldo inicial</span><strong>'+brl(shift.initial)+'</strong></div>'+shift.movements.map(m=>'<div class="line"><div><b>'+e(m.type)+'</b><small>'+e(m.reason)+'</small></div><b>'+brl(m.amount)+'</b></div>').join('')+ps.map(p=>'<div class="line"><span>'+e(p.method)+' · '+e(date(p.at))+'</span><b>'+brl(p.amount)+'</b></div>').join('')+'</div>'+shiftHistory()}
-function shiftHistory(){return '<section class="panel" style="margin-top:15px"><h2>Fechamentos anteriores</h2>'+(shop().shifts.filter(x=>x.closedAt).length?shop().shifts.filter(x=>x.closedAt).slice().reverse().map(x=>'<div class="line"><div><b>'+e(date(x.closedAt))+'</b><small>Esperado '+brl(x.expected)+' · Contado '+brl(x.counted)+'</small></div><b>'+brl(Math.abs(x.counted-x.expected))+' diferença</b></div>').join(''):empty('Nenhum turno fechado.'))+'</section>'}
-function chart(){const ps=shop().checks.flatMap(c=>c.payments),days=Array.from({length:7},(_,i)=>{const d=new Date(Date.now()-(6-i)*86400000);return {name:new Intl.DateTimeFormat('pt-BR',{weekday:'short',timeZone:'America/Sao_Paulo'}).format(d),value:ps.filter(p=>day(p.at)===day(d)).reduce((n,p)=>n+p.amount,0)}});const max=Math.max(1,...days.map(d=>d.value));return '<div class="chart" aria-label="Recebimentos nos últimos sete dias">'+days.map(d=>'<div class="bar"><span>'+ (d.value?brl(d.value):'0')+'</span><i style="height:'+Math.max(2,d.value/max*95)+'px"></i><span>'+e(d.name)+'</span></div>').join('')+'</div>'}
-function reports(){if(!shop())return heading('Histórico interno','Ações administrativas da plataforma.')+'<section class="panel">'+(data.platformAudit.length?data.platformAudit.map(x=>'<div class="line"><b>'+e(lab[x.action]||x.action)+'</b><span class="muted tiny">'+e(date(x.at))+'</span></div>').join(''):empty('Nenhuma ação registrada.'))+'</section>';const s=shop(),ps=s.checks.flatMap(c=>c.payments),closed=s.checks.filter(c=>c.status==='fechada'),items={};for(const c of closed)for(const l of c.lines)if(l.status!=='cancelado')items[l.name]=(items[l.name]||0)+l.qty;return heading('Relatórios','Recebimentos registrados, vendas e histórico.')+'<div class="grid">'+metric('Recebido acumulado',ps.reduce((n,p)=>n+p.amount,0),'Não é confirmação bancária',true)+metric('Comandas fechadas',closed.length,'Todos os períodos')+metric('Ticket médio',closed.length?Math.round(closed.reduce((n,c)=>n+total(c),0)/closed.length):0,'Comandas finalizadas',true)+metric('Itens vendidos',Object.values(items).reduce((n,x)=>n+x,0),'Comandas finalizadas')+'</div><div class="split"><section class="panel"><h2>Últimos sete dias</h2>'+chart()+'</section><section class="panel"><h2>Mais vendidos</h2>'+(Object.keys(items).length?Object.entries(items).sort((a,b)=>b[1]-a[1]).map(([name,n])=>'<div class="line"><b>'+e(name)+'</b><span>'+n+' un.</span></div>').join(''):empty('Sem vendas finalizadas ainda.'))+'</section></div>'+(owner()?'<section class="panel" style="margin-top:16px"><h2>Histórico de operações</h2>'+s.audit.slice(0,50).map(x=>'<div class="line"><div><b>'+e(lab[x.type]||x.type)+'</b><small>'+e(x.actor)+' · '+e(x.details)+'</small></div><span class="tiny muted">'+e(date(x.at))+'</span></div>').join('')+'</section>':'')}
-function team(){return heading('Equipe','Crie acessos individuais para cada função.',btn('+ Usuário','user','','primary'))+'<section class="panel">'+shop().users.map(u=>'<div class="line"><div><b>'+e(u.name)+'</b><small>'+e(u.email)+'</small></div><span class="badge">'+e(lab[u.role])+'</span></div>').join('')+'<div class="notice" style="margin-top:16px">Atendente lança pedidos, cozinha avança etapas, caixa recebe e administrador gerencia a loja.</div></section>'}
-function settings(){return heading('Configurações','Personalize a operação e seu acesso.')+'<section class="panel"><div class="line"><div><b>Tema de visualização</b><small>Modo claro ou escuro</small></div>'+btn('Alternar','theme')+'</div>'+(shop()&&owner()?'<div class="line"><div><b>Nome do estabelecimento</b><small>'+e(shop().name)+'</small></div>'+btn('Editar','rename')+'</div>':'')+(mode==='production'?'<div class="line"><div><b>Senha da conta</b><small>Altere sua senha de acesso</small></div>'+btn('Alterar','password')+'</div>'+btn('Sair da conta','logout'):'<div class="line"><div><b>Reiniciar demonstração</b><small>Apaga somente os dados fictícios neste navegador.</small></div>'+btn('Reiniciar','reset','','danger')+'</div>')+'</section>'}
-function platform(){return heading('Super Admin','Gerencie todas as espetarias da ID System.',btn('+ Estabelecimento','shopCreate','','primary'))+'<div class="grid">'+metric('Estabelecimentos',data.shops.length,'Total cadastrado')+metric('Ativos',data.shops.filter(s=>s.active).length,'Em operação')+metric('Suspensos',data.shops.filter(s=>!s.active).length,'Acesso pausado')+metric('Usuários',data.shops.reduce((n,s)=>n+s.users,0),'Acessos cadastrados')+'</div><section class="panel"><h2>Empresas</h2>'+ (data.shops.length?data.shops.map(s=>'<div class="line"><div><b>'+e(s.name)+'</b><small>'+s.users+' usuários · '+(s.active?'Ativa':'Suspensa')+'</small></div><div class="actions">'+(s.active?btn('Entrar como admin','enter',s.id,'primary small'):'')+btn(s.active?'Suspender':'Ativar','toggle',s.id,'small')+'</div></div>').join(''):empty('Crie o primeiro estabelecimento.'))+'</section>'}
-async function platformAction(a){if(mode==='demo'){if(a.type==='create'){const s=newShop(a.shop);s.users=[{id:uid(),name:a.name,email:a.email,role:'owner'}];demo.shops.push(s)}else if(a.type==='enter'){demo.root=true;demo.selected=a.shop;view='home'}else if(a.type==='exit'){demo.selected=null;view='platform'}else if(a.type==='toggle'){const s=demo.shops.find(s=>s.id===a.shop);s.active=!s.active}demo.audit.unshift({action:a.type,at:new Date().toISOString()});persist();}else {await api('platform',a);view=a.type==='enter'?'home':'platform'}await refresh();modal.close();flash('Operação concluída.')}
-function openForm(table){if(!canAdd())return flash('Seu perfil não pode abrir comandas.');const free=shop().tables.filter(t=>!active().some(c=>c.table===t.id));if(!free.length)return flash('Todas as mesas estão ocupadas.');prompt('Abrir nova comanda',select('Mesa','table',free.map(t=>[t.id,t.name]),table)+field('Nome ou apelido (opcional)','name'),async a=>{await mutate({type:'open',...a});chosen=active().find(c=>c.table===a.table)?.id;view='tables';render()},'Abrir comanda')}
-function productForm(id){const p=shop().products.find(x=>x.id===id);prompt(p?'Editar produto':'Cadastrar produto',field('Nome','name','text',p?.name,'required')+field('Categoria','category','text',p?.category||'Espetinhos','required')+priceField('Preço em reais','price',p?p.price/100:'')+field('Descrição / acompanhamentos','description','text',p?.description)+field('Ícone (emoji)','icon','text',p?.icon||'🍢')+select('Disponibilidade','active',[['true','Disponível'],['false','Pausado']],String(p?.active??true)),a=>mutate({type:'product',id:id||undefined,...a,price:cents(a.price),active:a.active==='true'}))}
-async function renderGuest(){let g;try{if(mode==='demo'){demo=demoLoad();for(const s of demo.shops){g=guestView(s,guestToken);if(g)break}}else g=await api('guest?token='+encodeURIComponent(guestToken))}catch{}app.innerHTML='<div class="guest">'+logo+'<div class="panel" style="margin-top:20px">'+(g?'<div class="sub">'+e(g.shop)+'</div><h1>'+e(g.table)+'</h1><p class="muted">Sua conta em tempo real'+(mode==='demo'?' (apenas neste navegador)':'')+'.</p>'+g.lines.map(l=>'<div class="line"><div><b>'+l.qty+'× '+e(l.name)+'</b><small>'+e(lab[l.status])+'</small></div><b>'+brl(l.qty*l.price)+'</b></div>').join('')+'<div class="totals"><div class="row">Total <b>'+brl(g.total)+'</b></div><div class="row">Recebido <b>'+brl(g.paid)+'</b></div><div class="row">A pagar <b class="big">'+brl(g.due)+'</b></div></div>':empty('Comanda encerrada ou link inválido.'))+'</div></div>'}
-app.addEventListener('input',ev=>{if(ev.target.id==='search'){query=ev.target.value;let pos=ev.target.selectionStart;render();const inp=document.querySelector('#search');inp?.focus();inp?.setSelectionRange(pos,pos)}});
-async function click(ev){const b=ev.target.closest('[data-act]');if(!b)return;const a=b.dataset.act,id=b.dataset.id;try{switch(a){
-case 'nav':view=id;chosen=null;query='';category='Todos';render();break;
-case 'theme':switchTheme();break;case 'dismiss':modal.close();break;case 'back':chosen=null;render();break;
-case 'new':openForm();break;case 'openTable':openForm(id);break;
-case 'select':chosen=id;view='tables';query='';category='Todos';render();break;
-case 'category':category=id;render();break;
-case 'add':{const p=shop().products.find(p=>p.id===id);prompt('Adicionar '+p.name,field('Quantidade','qty','number',1,'required min="1" max="99" step="1"')+field('Observação (opcional)','note'),a=>mutate({type:'add',check:chosen,product:id,qty:Number(a.qty),note:a.note}),'Adicionar');break}
-case 'stage':case 'kstage':{const [check,line]=a==='stage'?[chosen,id]:id.split('|');const l=shop().checks.find(c=>c.id===check).lines.find(l=>l.id===line);await mutate({type:'stage',check,line,status:{pendente:'preparando',preparando:'pronto',pronto:'entregue'}[l.status]});break}
-case 'cancel':prompt('Cancelar item',field('Motivo obrigatório','reason','text','','required'),a=>mutate({type:'cancelLine',check:chosen,line:id,reason:a.reason}),'Confirmar');break;
-case 'pay':{if(!openShift(shop()))return flash('Abra o caixa antes de receber.');prompt('Receber pagamento',priceField('Valor a receber (pode ser parcial)','amount',due(current())/100)+select('Forma de pagamento','method',methods.map(m=>[m,m]))+'<p class="muted tiny">Registro manual. Confirme Pix/cartão no terminal ou banco.</p>',a=>mutate({type:'pay',check:id,amount:cents(a.amount),method:a.method}),'Registrar');break}
-case 'close':prompt('Fechar comanda','<p>Confirme que todos os itens foram entregues e o saldo foi recebido.</p>',()=>mutate({type:'close',check:id}),'Fechar');break;
-case 'newTable':prompt('Cadastrar mesa',field('Identificação','name','text','','required'),a=>mutate({type:'table',name:a.name}));break;
-case 'product':productForm(id);break;
-case 'shiftOpen':prompt('Abrir caixa',priceField('Dinheiro físico inicial','initial',0),a=>mutate({type:'shiftOpen',initial:cents(a.initial)}),'Abrir');break;
-case 'movement':prompt(id==='sangria'?'Sangria de dinheiro':'Suprimento',priceField('Valor','amount')+field('Motivo','reason','text','','required'),a=>mutate({type:'movement',kind:id,amount:cents(a.amount),reason:a.reason}));break;
-case 'shiftClose':prompt('Fechar caixa','<p>Saldo esperado em espécie: <b>'+brl(cashExpected(shop(),openShift(shop())))+'</b></p>'+priceField('Dinheiro contado','counted')+field('Motivo da diferença (se houver)','reason'),a=>mutate({type:'shiftClose',counted:cents(a.counted),reason:a.reason}),'Fechar turno');break;
-case 'rename':prompt('Nome da loja',field('Nome','name','text',shop().name,'required'),a=>mutate({type:'rename',name:a.name}));break;
-case 'guestLink':{const c=shop().checks.find(c=>c.id===id);const url=new URL(location.origin);url.searchParams.set('comanda',c.token);prompt('Compartilhar com o cliente','<p>Link de consulta da comanda. Não permite lançar ou pagar itens.'+(mode==='demo'?' Na demonstração, funciona apenas neste navegador.':'')+'</p><label class="field">Link<input readonly value="'+e(url.href)+'"></label>',async()=>{await navigator.clipboard.writeText(url.href);modal.close();flash('Link copiado.')},'Copiar link');break}
-case 'print':window.print();break;
-case 'super':demo.root=true;demo.selected=null;view='platform';persist();refresh();break;
-case 'demoShop':demo.root=false;demo.selected=demo.shops.find(s=>s.active)?.id||demo.shops[0].id;view='home';persist();refresh();break;
-case 'exit':await platformAction({type:'exit'});break;
-case 'enter':await platformAction({type:'enter',shop:id});break;
-case 'toggle':prompt('Alterar acesso','<p>'+e(data.shops.find(s=>s.id===id)?.active?'Suspender acesso à loja? Os dados serão preservados.':'Reativar acesso à loja?')+'</p>',()=>platformAction({type:'toggle',shop:id}),'Confirmar');break;
-case 'shopCreate':prompt('Novo estabelecimento',field('Nome da espetaria','shop','text','','required')+field('Nome do responsável','name','text','','required')+field('E-mail do responsável','email','email','','required')+field('Senha inicial (12+ caracteres)','password','password','','required minlength="12" maxlength="200"'),a=>platformAction({type:'create',...a}),'Criar acesso');break;
-case 'user':prompt('Novo usuário',field('Nome','name','text','','required')+field('E-mail','email','email','','required')+field('Senha inicial (12+ caracteres)','password','password','','required minlength="12" maxlength="200"')+select('Permissão','role',[['attendant','Atendente'],['kitchen','Cozinha'],['cashier','Caixa'],['owner','Administrador']]),async a=>{if(mode==='demo'){shop().users.push({id:uid(),name:a.name,email:a.email,role:a.role});persist()}else await api('team',a);modal.close();await refresh();flash('Usuário criado.')});break;
-case 'password':prompt('Alterar senha',field('Senha atual','old','password','','required')+field('Nova senha (12+ caracteres)','password','password','','required minlength="12"'),async a=>{await api('password',a);modal.close();flash('Senha alterada.')});break;
-case 'logout':await api('logout',{});data=null;render();break;
-case 'reset':prompt('Reiniciar demonstração','<p>Isso excluirá as alterações fictícias feitas neste navegador.</p>',async()=>{localStorage.removeItem(demoKey);demo=demoLoad();persist();view='home';modal.close();await refresh()},'Reiniciar');break;
-}}catch(err){flash(err.message)}}
-app.addEventListener('click',click);modal.addEventListener('click',click);
-setTheme();
-try{const r=await fetch('/api/mode',{cache:'no-store'});if(r.ok&&(await r.json()).mode==='production')mode='production';else if(r.status!==404&&r.status!==200)throw Error('Servidor indisponível.');}catch(err){app.innerHTML='<div class="login"><div class="panel">Não foi possível iniciar. Recarregue a página.</div></div>';throw err}
-if(mode==='demo'){demo=demoLoad();persist()}
-if(guestToken){renderGuest();setInterval(renderGuest,12000)}else{await refresh();if(mode==='production')setInterval(async()=>{if(!modal.open&&!loading&&data&&document.activeElement?.id!=='search'){try{await refresh()}catch{}}},15000)}
+import {newShop, upgrade, apply, due, total, openChecks, openShift, cashExpected, guestView, shopView, report, period, methods, can, tableName, waMessage, nextStage, previousStage, uid, liveLines} from './core.mjs';
+import {$, e, brl, stages, roleNames, store, icon, btn, field, moneyField, phoneField, choose, check, parseMoney, morph, flash, openModal, closeModal, modal, logo, digits, plural} from './ui.mjs';
+import * as views from './views.mjs';
+import {startGuest} from './guest.mjs';
+
+const root = $('#app');
+let live = false, data = null, report_ = null, wa = null, drafts = new Map(), known = null;
+const ui = {view: 'salao', check: null, pane: 'conta', category: 'Todos', query: '', stage: 'pendente', period: '7', settingsTab: '', sound: store.get('comanda-som') !== 'nao'};
+
+/* ---------- Demonstração: tudo fica neste navegador ---------- */
+const demoKey = 'idcomanda-v2'; let demo;
+function demoLoad() {
+  try { const x = JSON.parse(store.get(demoKey)); if (x?.shops?.length) { x.shops.forEach(upgrade); return x; } } catch {}
+  const s = newShop('Espetaria do Bairro', true);
+  s.users = [{id: uid(), name: 'Proprietário', email: 'dono@exemplo.com', role: 'owner'}, {id: uid(), name: 'Bianca', email: 'bianca@exemplo.com', role: 'attendant'}, {id: uid(), name: 'Seu Zé', email: 'ze@exemplo.com', role: 'kitchen'}];
+  return {shops: [s], selected: s.id, root: false, audit: []};
+}
+const demoSave = () => store.set(demoKey, JSON.stringify(demo));
+const demoShop = () => demo.shops.find(s => s.id === demo.selected);
+function demoState() {
+  if (demo.root && !demo.selected) return {me: {name: 'ID System', role: 'super'}, shops: demo.shops.map(s => ({id: s.id, name: s.name, active: s.active, users: s.users.length})), platformAudit: demo.audit};
+  const s = demoShop(), shop = shopView(s, 'owner'); shop.week = report(s.checks, ...period('7'));
+  return structuredClone({me: {name: demo.root ? 'ID System' : 'Proprietário', role: demo.root ? 'super' : 'owner', support: demo.root ? demo.selected : null}, shop, whatsapp: false});
+}
+
+/* ---------- Conversa com o servidor ---------- */
+async function api(path, body) {
+  const send = () => fetch('/api/' + path, body === undefined ? {cache: 'no-store'} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  let r;
+  // Uma nova tentativa é segura: operações levam um identificador e o servidor ignora a repetida.
+  try { r = await send(); } catch { if (body !== undefined && !body.op) throw Error('Sem conexão. Tente de novo.'); await new Promise(ok => setTimeout(ok, 900)); try { r = await send(); } catch { throw Error('Sem conexão com o sistema. Confira a internet e tente de novo.'); } }
+  let j; try { j = await r.json(); } catch { throw Error('O sistema não respondeu. Tente de novo em instantes.'); }
+  if (!r.ok) throw Object.assign(Error(j.error || 'Não foi possível concluir.'), {status: r.status});
+  return j;
+}
+let refreshing = null, again = false;
+/** Busca os dados mais novos. Pedidos simultâneos viram um só, com mais uma volta no fim. */
+function refresh() {
+  if (refreshing) { again = true; return refreshing; }
+  return refreshing = (async () => { do { again = false; try { data = live ? await api('state') : demoState(); } catch (err) { if (err.status !== 401) throw err; signedOut(); } } while (again); })().finally(() => { refreshing = null; }).then(() => { listenKitchen(); render(); connectStream(); });
+}
+function signedOut() { data = null; ui.view = 'salao'; ui.check = null; drafts.clear(); known = null; report_ = null; wa = null; stream?.close(); stream = null; streamShop = null; if (modal.open) closeModal(); }
+/** Executa uma operação. Lança erro com texto pronto; quem chama decide onde mostrar. */
+async function act(a) {
+  let result;
+  if (live) result = await api('action', {...a, op: uid()});
+  else { const copy = {...a}, s = demoShop(); apply(s, copy); demoSave(); result = {check: copy.check}; }
+  report_ = null;
+  try { await refresh(); } catch { flash('Salvo. A tela atualiza quando a conexão voltar.'); }
+  return result;
+}
+let stream = null, streamShop = null;
+function connectStream() {
+  const id = live && data?.shop?.id || null;
+  if (id === streamShop) return;
+  stream?.close(); stream = null; streamShop = id;
+  if (!id) return;
+  stream = new EventSource('/api/events');
+  const soon = () => { clearTimeout(soon.t); soon.t = setTimeout(() => refresh().catch(() => {}), 120); };
+  stream.addEventListener('mudou', () => { report_ = null; soon(); }); stream.addEventListener('encerrada', soon);
+}
+
+/* ---------- Som da cozinha ---------- */
+let audio;
+function listenKitchen() {
+  if (!data?.shop) { known = null; return; }
+  const now = new Set(openChecks(data.shop).flatMap(c => c.lines).filter(l => l.status === 'pendente').map(l => l.id));
+  if (known && ui.sound && ui.view === 'cozinha' && [...now].some(id => !known.has(id))) beep();
+  known = now;
+}
+function beep() {
+  try {
+    audio ??= new AudioContext(); audio.resume();
+    [0, .18].forEach((t, i) => { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = i ? 1175 : 880; g.gain.setValueAtTime(.25, audio.currentTime + t); g.gain.exponentialRampToValueAtTime(.001, audio.currentTime + t + .3); o.connect(g).connect(audio.destination); o.start(audio.currentTime + t); o.stop(audio.currentTime + t + .32); });
+  } catch {}
+}
+
+/* ---------- Tela ---------- */
+const role = () => data.me.role === 'super' ? 'owner' : data.me.role;
+const navFor = {owner: ['salao', 'cozinha', 'caixa', 'cardapio', 'relatorios', 'ajustes'], attendant: ['salao', 'ajustes'], kitchen: ['cozinha', 'ajustes'], cashier: ['salao', 'caixa', 'relatorios', 'ajustes'], platform: ['lojas', 'historico', 'ajustes']};
+const navNames = {salao: 'Salão', cozinha: 'Cozinha', caixa: 'Caixa', cardapio: 'Cardápio', relatorios: 'Relatórios', ajustes: 'Ajustes', lojas: 'Lojas', historico: 'Histórico'};
+const nav = () => data.shop ? navFor[role()] : navFor.platform;
+const currentCheck = () => data.shop?.checks.find(c => c.id === ui.check);
+const draft = () => drafts.get(ui.check) || [];
+function context() {
+  const r = data.shop ? role() : 'super';
+  return {...ui, data, shop: data.shop, me: data.me, role: r, live, whatsapp: data.whatsapp, wa, report: report_, draft: draft(), can: type => can(r, type)};
+}
+function render() {
+  if (!data) { if (!$('.entrada', root)) morph(root, views.login()); return; }
+  if (!nav().includes(ui.view)) ui.view = nav()[0];
+  const ctx = context(), c = ui.view === 'salao' && currentCheck(), s = data.shop;
+  if (ui.view === 'salao' && ui.check && !c) ui.check = null;
+  const attention = s ? openChecks(s).flatMap(c => c.lines).filter(l => l.status === (role() === 'kitchen' ? 'pendente' : 'pronto')).length : 0;
+  const badge = k => attention && ((k === 'salao' && role() !== 'kitchen') || (k === 'cozinha' && role() === 'kitchen')) ? '<em>' + attention + '</em>' : '';
+  const links = nav().map(k => '<button type="button" data-act="nav" data-id="' + k + '"' + (ui.view === k ? ' aria-current="page"' : '') + '>' + icon(k) + '<span>' + navNames[k] + '</span>' + badge(k) + '</button>').join('');
+  morph(root, '<div class="casca"><aside class="lado">' + logo + '<nav aria-label="Principal">' + links + '</nav><div class="quem"><b>' + e(s?.name || 'ID System') + '</b><small>' + e(data.me.name) + '</small></div></aside><main class="tela" data-key="tela-' + ui.view + (c ? c.id : '') + '">'
+    + (data.me.support ? '<div class="faixa"><span>Você está em ' + e(s.name) + ' como suporte.</span>' + btn('Sair do suporte', 'shopExit', {cls: 'leve'}) + '</div>' : !live && demo.root ? '<div class="faixa"><span>Painel de quem administra todas as lojas.</span>' + btn('Voltar para a loja', 'demoShop', {cls: 'leve'}) + '</div>' : !live ? '<div class="faixa demo"><span>Demonstração com dados fictícios, salvos só neste navegador.</span></div>' : '')
+    + (c ? views.comanda(ctx, c) : views[ui.view](ctx)) + '</main><nav class="rodape" aria-label="Principal">' + links + '</nav></div>');
+  if (ui.view === 'relatorios' && !report_) loadReport();
+  if (ui.view === 'ajustes' && live && data.whatsapp && role() === 'owner' && s && !wa) loadWa();
+}
+const go = changes => { Object.assign(ui, changes); render(); scrollTo(0, 0); };
+async function loadReport() {
+  const kind = ui.period;
+  try { const r = live ? await api('report?periodo=' + kind) : report(demoShop().checks, ...period(kind)); if (kind === ui.period) { report_ = r; render(); } } catch (err) { flash(err.message); }
+}
+async function loadWa() { try { wa = await api('whatsapp'); } catch (err) { wa = {state: 'erro', error: err.message}; } render(); }
+
+/* ---------- Pedido em montagem ---------- */
+function changeDraft(product, delta) {
+  const list = draft().slice(), i = list.findIndex(x => x.product === product);
+  if (i < 0) { const p = data.shop.products.find(p => p.id === product); list.push({product, name: p.name, price: p.price, qty: 1, note: ''}); }
+  else { const qty = Math.min(99, list[i].qty + delta); if (qty < 1) list.splice(i, 1); else list[i] = {...list[i], qty}; }
+  drafts.set(ui.check, list); render();
+}
+
+/* ---------- Link do cliente ---------- */
+const guestUrl = c => live ? location.origin + '/c/' + c.token : location.origin + location.pathname + '?comanda=' + c.token;
+function linkDialog(c) {
+  const url = guestUrl(c), href = 'https://wa.me/' + c.phone + '?text=' + encodeURIComponent(waMessage(data.shop, c, url));
+  openModal({title: 'Enviar link da comanda', body: '<p>Abra o WhatsApp com a mensagem pronta e toque em enviar.</p><a class="btn zap-verde largo" href="' + e(href) + '" target="_blank" rel="noopener">' + icon('zap') + '<span>Abrir no WhatsApp</span></a><label class="campo"><span>Ou copie o link</span><input readonly value="' + e(url) + '"></label>' + btn('Copiar link', 'copy', {id: url, ic: 'link', cls: 'largo'}) + (live ? '' : '<p class="fraco">Na demonstração, o link só abre neste mesmo navegador.</p>')});
+}
+async function sendLink(c) {
+  if (!c.phone) return contactForm(c);
+  if (!data.whatsapp || c.wa?.status === 'falhou') return linkDialog(c);
+  await api('whatsapp', {type: 'resend', check: c.id}); await refresh(); flash('Link a caminho do WhatsApp do cliente.');
+}
+function contactForm(c) {
+  openModal({title: 'Cliente da comanda', submit: data.whatsapp ? 'Salvar e enviar link' : 'Salvar', body: phoneField(c.phone, c.phone ? 'Se trocar o número, o link antigo para de funcionar.' : 'Ele recebe um link para acompanhar a conta até ela ser fechada.') + field('Nome', 'name', {value: c.name, attrs: 'maxlength="60" autocomplete="off"'}),
+    onSubmit: async a => { await act({type: 'contact', check: c.id, phone: a.phone, name: a.name}); const now = currentCheck(); if (now?.phone && !data.whatsapp && now.phone !== c.phone) { linkDialog(now); return false; } flash('Cliente salvo.'); }});
+}
+
+/* ---------- Ações ---------- */
+const find = id => data.shop.checks.find(c => c.id === id);
+const actions = {
+  nav: id => go({view: id, check: null, query: '', category: 'Todos'}),
+  dismiss: closeModal, back: () => go({check: null, query: '', category: 'Todos'}),
+  check: id => go({view: 'salao', check: id, pane: 'conta', query: '', category: 'Todos'}),
+  pane: id => { ui.pane = id; render(); scrollTo(0, 0); }, category: id => { ui.category = id; render(); }, kitchenTab: id => { ui.stage = id; render(); }, settingsTab: id => { ui.settingsTab = id; wa = null; render(); },
+  period: id => { ui.period = id; report_ = null; render(); },
+  more: id => changeDraft(id, 1), less: id => changeDraft(id, -1),
+  theme: () => { const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = next; store.set('comanda-theme', next); },
+  sound: () => { ui.sound = !ui.sound; store.set('comanda-som', ui.sound ? 'sim' : 'nao'); if (ui.sound) beep(); render(); },
+  open(id) {
+    const free = data.shop.tables.filter(t => !openChecks(data.shop).some(c => c.table === t.id));
+    if (!free.length) return flash('Todas as mesas estão ocupadas.');
+    openModal({title: 'Abrir comanda', submit: 'Abrir comanda', body: choose('Mesa', 'table', free.map(t => [t.id, t.name]), id) + phoneField('', 'Opcional. O cliente recebe um link para acompanhar a conta em tempo real.') + field('Nome', 'name', {attrs: 'maxlength="60" autocomplete="off" placeholder="Opcional"'}),
+      onSubmit: async a => { const {check} = await act({type: 'open', ...a}); go({view: 'salao', check, pane: 'cardapio', query: '', category: 'Todos'}); const c = currentCheck(); if (c?.phone && !data.whatsapp) { linkDialog(c); return false; } flash(c?.phone && data.shop.settings.waAuto ? 'Comanda aberta. O link vai para o WhatsApp do cliente.' : 'Comanda aberta.'); }});
+  },
+  async sendDraft() {
+    const id = ui.check, items = draft(); if (!items.length) return;
+    await act({type: 'add', check: id, items: items.map(({product, qty, note}) => ({product, qty, note}))});
+    drafts.delete(id); ui.pane = 'conta'; render(); scrollTo(0, 0); flash(plural(items.reduce((n, i) => n + i.qty, 0), 'item lançado.', 'itens lançados.'));
+  },
+  async stage(id) {
+    const [check, line] = id.split('|'), l = find(check).lines.find(l => l.id === line), from = l.status, to = nextStage[from]; if (!to) return;
+    await act({type: 'stage', check, line, status: to});
+    flash(l.name + ': ' + stages[to].toLowerCase() + '.', {label: 'Desfazer', run: () => run(() => act({type: 'stage', check, line, status: previousStage[to]}))});
+  },
+  async deliver(id) { await act({type: 'deliver', check: id}); flash('Itens entregues.'); },
+  cancelLine: id => { const l = currentCheck().lines.find(l => l.id === id), check = ui.check; openModal({title: 'Cancelar ' + l.qty + '× ' + l.name, submit: 'Cancelar item', cancel: 'Voltar', danger: true, body: field('Motivo', 'reason', {attrs: 'required maxlength="100"'}), onSubmit: a => act({type: 'cancelLine', check, line: id, reason: a.reason})}); },
+  contact: id => contactForm(find(id)), sendLink: id => sendLink(find(id)),
+  async copy(url) { try { await navigator.clipboard.writeText(url); closeModal(); flash('Link copiado.'); } catch { const i = $('input[readonly]', modal); i?.focus(); i?.select(); flash('Segure no link para copiar.'); } },
+  move: id => { const free = data.shop.tables.filter(t => !openChecks(data.shop).some(c => c.table === t.id)); if (!free.length) return flash('Não há mesa livre.'); openModal({title: 'Trocar de mesa', submit: 'Trocar', body: choose('Nova mesa', 'table', free.map(t => [t.id, t.name])), onSubmit: a => act({type: 'move', check: id, table: a.table})}); },
+  discard: id => openModal({title: 'Descartar comanda', submit: 'Descartar', cancel: 'Voltar', danger: true, body: '<p>A mesa fica livre e esta comanda vazia não entra nos relatórios.</p>', onSubmit: async () => { await act({type: 'discard', check: id}); go({check: null}); }}),
+  pay(id) {
+    if (!data.shop.shiftOpen) return can(role(), 'shiftOpen') ? openModal({title: 'O caixa está fechado', submit: 'Ir para o caixa', body: '<p>Abra o caixa para começar a receber.</p>', onSubmit: () => go({view: 'caixa', check: null})}) : flash('Abra o caixa antes de receber.');
+    const c = find(id), balance = due(c);
+    openModal({title: 'Receber de ' + tableName(data.shop, c), submit: 'Registrar pagamento', body: '<fieldset class="opcoes"><legend>Forma de pagamento</legend>' + methods.map((m, i) => '<label><input type="radio" name="method" value="' + m + '"' + (i === 1 ? ' checked' : '') + '><span>' + m + '</span></label>').join('') + '</fieldset>' + moneyField('Valor', 'amount', balance, 'Falta pagar ' + brl(balance)) + '<div class="dividir"><span>Dividir a conta por</span>' + [2, 3, 4, 5].map(n => '<button type="button" data-split="' + n + '">' + n + '</button>').join('') + '</div><div class="troco" hidden>' + field('Cliente entregou', 'given', {attrs: 'data-mask="money" inputmode="numeric" autocomplete="off" placeholder="Para calcular o troco"'}) + '<output></output></div><p class="fraco">Confirme Pix e cartão no banco ou na maquininha antes de registrar.</p>',
+      onSubmit: async a => { await act({type: 'pay', check: id, method: a.method, amount: parseMoney(a.amount), due: balance}); const now = find(id); flash(due(now) ? 'Recebido. Falta ' + brl(due(now)) + '.' : 'Conta paga.'); }});
+    const form = $('form', modal), sync = () => { const cash = new FormData(form).get('method'), box = $('.troco', form), change = parseMoney(form.elements.given.value) - parseMoney(form.elements.amount.value); box.hidden = cash !== 'Dinheiro'; $('output', box).textContent = change > 0 ? 'Troco ' + brl(change) : ''; };
+    form.addEventListener('input', () => setTimeout(sync)); form.addEventListener('click', ev => { const n = Number(ev.target.dataset?.split); if (n) { form.elements.amount.value = brl(Math.ceil(balance / n)); sync(); } });
+  },
+  voidPay: id => { const check = ui.check, p = currentCheck().payments.find(p => p.id === id); openModal({title: 'Cancelar pagamento de ' + brl(p.amount), submit: 'Cancelar pagamento', cancel: 'Voltar', danger: true, body: '<p>O valor volta para o saldo da comanda. A devolução no Pix ou cartão é feita por você no banco ou na maquininha.</p>' + field('Motivo', 'reason', {attrs: 'required maxlength="100"'}), onSubmit: a => act({type: 'voidPay', check, payment: id, reason: a.reason})}); },
+  close(id) {
+    const c = find(id), pending = liveLines(c).filter(l => l.status !== 'entregue');
+    if (due(c) > 0) return flash('Ainda falta receber ' + brl(due(c)) + '.');
+    if (pending.length) return flash(plural(pending.length, 'item ainda não foi entregue.', 'itens ainda não foram entregues.'));
+    openModal({title: 'Fechar comanda', submit: 'Fechar comanda', body: '<p>' + e(tableName(data.shop, c)) + ' fica livre, com ' + brl(total(c)) + ' recebidos.' + (c.phone ? ' O link do cliente para de funcionar.' : '') + '</p>', onSubmit: async () => { await act({type: 'close', check: id}); go({check: null}); flash('Comanda fechada.'); }});
+  },
+  print: () => window.print(),
+  preview: token => { const box = document.createElement('div'); box.className = 'previa'; box.innerHTML = '<div class="previa-topo">' + btn('Voltar para o sistema', 'endPreview', {ic: 'voltar'}) + '</div><div></div>'; document.body.append(box); startGuest(box.lastChild, async () => { const g = guestView(demoShop(), token); if (!g) throw Object.assign(Error(), {status: 410}); return g; }); $('button', box).onclick = () => { box.remove(); document.title = 'ID Comanda'; }; },
+  product(id) {
+    const p = data.shop.products.find(x => x.id === id), cats = [...new Set(data.shop.products.map(p => p.category))];
+    openModal({title: p ? 'Editar produto' : 'Novo produto', submit: 'Salvar produto', body: field('Nome', 'name', {value: p?.name, attrs: 'required maxlength="100"'}) + '<div class="par">' + moneyField('Preço', 'price', p?.price ?? null) + field('Ícone (emoji)', 'icon', {value: p?.icon || '🍢'}) + '</div>' + field('Categoria', 'category', {value: p?.category || 'Espetinhos', attrs: 'required maxlength="50" list="categorias"'}) + '<datalist id="categorias">' + cats.map(c => '<option value="' + e(c) + '">').join('') + '</datalist>' + field('Descrição', 'description', {value: p?.description, attrs: 'maxlength="250"'}) + check('Passa pela cozinha', 'kitchen', p?.kitchen ?? true, 'Desligue para bebidas: elas já entram prontas para entregar') + check('Disponível para vender', 'active', p?.active ?? true),
+      onSubmit: async a => { await act({type: 'product', id: id || undefined, ...a, price: parseMoney(a.price), kitchen: a.kitchen === 'on', active: a.active === 'on'}); flash('Produto salvo.'); }});
+  },
+  shiftOpen: () => openModal({title: 'Abrir caixa', submit: 'Abrir caixa', body: moneyField('Dinheiro na gaveta agora', 'initial', 0, 'Conte as notas e moedas do troco'), onSubmit: a => act({type: 'shiftOpen', initial: parseMoney(a.initial)})}),
+  movement: id => openModal({title: id === 'sangria' ? 'Sangria' : 'Suprimento', submit: id === 'sangria' ? 'Registrar sangria' : 'Registrar suprimento', body: '<p>' + (id === 'sangria' ? 'Dinheiro que sai da gaveta.' : 'Dinheiro que entra na gaveta sem ser venda.') + '</p>' + moneyField('Valor', 'amount') + field('Motivo', 'reason', {attrs: 'required maxlength="100"'}), onSubmit: a => act({type: 'movement', kind: id, amount: parseMoney(a.amount), reason: a.reason})}),
+  shiftClose() {
+    const expected = data.shop.cash.expected, open = openChecks(data.shop).length;
+    openModal({title: 'Fechar caixa', submit: 'Fechar caixa', body: (open ? '<p>' + plural(open, 'comanda continua aberta', 'comandas continuam abertas') + ' e só poderá receber no próximo turno.</p>'.replace('poderá', open === 1 ? 'poderá' : 'poderão') : '') + moneyField('Dinheiro contado na gaveta', 'counted', null, 'O sistema espera ' + brl(expected)) + field('Motivo da diferença', 'reason', {attrs: 'maxlength="100" placeholder="Só se os valores não baterem"'}), onSubmit: async a => { await act({type: 'shiftClose', counted: parseMoney(a.counted), reason: a.reason}); flash('Caixa fechado.'); }});
+  },
+  rename: () => openModal({title: 'Nome da loja', body: field('Nome', 'name', {value: data.shop.name, attrs: 'required maxlength="100"'}), onSubmit: a => act({type: 'rename', name: a.name})}),
+  tableAdd: () => openModal({title: 'Nova mesa', submit: 'Criar mesa', body: field('Nome', 'name', {attrs: 'required maxlength="40" placeholder="Ex.: Mesa 11, Balcão 2"'}), onSubmit: a => act({type: 'table', name: a.name})}),
+  tableEdit: id => openModal({title: 'Renomear mesa', body: field('Nome', 'name', {value: data.shop.tables.find(t => t.id === id).name, attrs: 'required maxlength="40"'}), onSubmit: a => act({type: 'tableEdit', id, name: a.name})}),
+  tableRemove: id => openModal({title: 'Remover ' + data.shop.tables.find(t => t.id === id).name, submit: 'Remover mesa', cancel: 'Voltar', danger: true, body: '<p>O histórico das comandas dela continua guardado.</p>', onSubmit: () => act({type: 'tableRemove', id})}),
+  userAdd: () => openModal({title: 'Novo usuário', submit: 'Criar usuário', body: field('Nome', 'name', {attrs: 'required maxlength="100"'}) + field('E-mail', 'email', {type: 'email', attrs: 'required autocomplete="off" autocapitalize="none"'}) + field('Senha inicial', 'password', {type: 'password', attrs: 'required minlength="12" autocomplete="new-password"', hint: 'Mínimo de 12 caracteres'}) + choose('Função', 'role', ['attendant', 'kitchen', 'cashier', 'owner'].map(r => [r, roleNames[r]])), onSubmit: async a => { await api('team', {type: 'create', ...a}); await refresh(); flash('Usuário criado.'); }}),
+  userToggle: id => { const u = data.shop.users.find(u => u.id === id), off = u.active !== false; openModal({title: (off ? 'Desativar ' : 'Reativar ') + u.name, submit: off ? 'Desativar' : 'Reativar', cancel: 'Voltar', danger: off, body: '<p>' + (off ? 'O acesso é cortado na hora em todos os aparelhos. Você pode reativar depois.' : 'A pessoa volta a entrar com a mesma senha.') + '</p>', onSubmit: async () => { await api('team', {type: 'toggle', id}); await refresh(); }}); },
+  userPassword: id => openModal({title: 'Nova senha de ' + data.shop.users.find(u => u.id === id).name, submit: 'Trocar senha', body: field('Nova senha', 'password', {type: 'password', attrs: 'required minlength="12" autocomplete="new-password"', hint: 'Mínimo de 12 caracteres. A pessoa precisa entrar de novo.'}), onSubmit: async a => { await api('team', {type: 'password', id, password: a.password}); flash('Senha trocada.'); }}),
+  password: () => openModal({title: 'Alterar senha', submit: 'Alterar senha', body: field('Senha atual', 'old', {type: 'password', attrs: 'required autocomplete="current-password"'}) + field('Nova senha', 'password', {type: 'password', attrs: 'required minlength="12" autocomplete="new-password"', hint: 'Mínimo de 12 caracteres'}), onSubmit: async a => { await api('password', a); flash('Senha alterada.'); }}),
+  async waOn() {
+    const show = async () => { const {qr} = await api('whatsapp', {type: 'connect'}); return qr ? '<img class="qr" alt="QR code para conectar o WhatsApp" src="' + e(qr) + '">' : '<p>Preparando o QR code…</p>'; };
+    openModal({title: 'Conectar WhatsApp da loja', body: '<p>No celular da loja, abra o WhatsApp, toque em Aparelhos conectados e depois em Conectar um aparelho. Aponte para o código.</p><div id="qr">' + await show() + '</div>'});
+    for (let i = 1; modal.open && $('#qr') && i < 80; i++) {
+      await new Promise(r => setTimeout(r, 3000)); if (!modal.open || !$('#qr')) break;
+      try { const now = await api('whatsapp'); if (now.state === 'open') { wa = now; closeModal(); render(); flash('WhatsApp conectado.'); return; } if (i % 10 === 0 && $('#qr')) $('#qr').innerHTML = await show(); } catch {}
+    }
+    wa = null; render();
+  },
+  waOff: () => openModal({title: 'Desconectar WhatsApp', submit: 'Desconectar', cancel: 'Voltar', danger: true, body: '<p>Os links param de sair sozinhos até você conectar de novo.</p>', onSubmit: async () => { await api('whatsapp', {type: 'disconnect'}); wa = null; render(); }}),
+  async logout() { await api('logout', {}); signedOut(); render(); },
+  shopAdd: () => openModal({title: 'Novo estabelecimento', submit: 'Criar estabelecimento', body: field('Nome da loja', 'shop', {attrs: 'required maxlength="100"'}) + field('Nome do responsável', 'name', {attrs: 'required maxlength="100"'}) + field('E-mail do responsável', 'email', {type: 'email', attrs: 'required autocomplete="off" autocapitalize="none"'}) + (live ? field('Senha inicial', 'password', {type: 'password', attrs: 'required minlength="12" autocomplete="new-password"', hint: 'Mínimo de 12 caracteres'}) : ''), onSubmit: a => platform({type: 'create', ...a})}),
+  shopEnter: id => platform({type: 'enter', shop: id}), shopExit: () => platform({type: 'exit'}),
+  shopToggle: id => { const s = data.shops.find(s => s.id === id); if (!s.active) return platform({type: 'toggle', shop: id}); openModal({title: 'Suspender ' + s.name, submit: 'Suspender', cancel: 'Voltar', danger: true, body: '<p>A equipe sai do sistema na hora e os links dos clientes param de abrir.</p>', onSubmit: () => platform({type: 'toggle', shop: id})}); },
+  super: () => { demo.root = true; demo.selected = null; demoSave(); go({view: 'lojas', check: null}); return refresh(); },
+  demoShop: () => { demo.root = false; demo.selected = (demo.shops.find(s => s.active) || demo.shops[0]).id; demoSave(); ui.view = 'salao'; return refresh(); },
+  reset: () => openModal({title: 'Reiniciar demonstração', submit: 'Reiniciar', cancel: 'Voltar', danger: true, body: '<p>Os dados fictícios deste navegador voltam ao começo.</p>', onSubmit: async () => { store.del(demoKey); demo = demoLoad(); demoSave(); drafts.clear(); Object.assign(ui, {view: 'salao', check: null}); await refresh(); }})
+};
+async function platform(a) {
+  if (live) await api('platform', a);
+  else {
+    if (a.type === 'create') { const s = newShop(a.shop); s.users = [{id: uid(), name: a.name, email: a.email, role: 'owner'}]; demo.shops.push(s); }
+    else if (a.type === 'toggle') { const s = demo.shops.find(s => s.id === a.shop); s.active = !s.active; a.type = s.active ? 'empresa_ativada' : 'empresa_suspensa'; }
+    else demo.selected = a.type === 'enter' ? a.shop : null;
+    demo.audit.unshift({action: {create: 'empresa_criada', enter: 'entrada_suporte', exit: 'saida_suporte'}[a.type] || a.type, shop: demo.shops.find(s => s.id === a.shop)?.name || a.shop, at: new Date().toISOString()}); demoSave();
+  }
+  if (a.type === 'enter') Object.assign(ui, {view: 'salao', check: null}); if (a.type === 'exit') Object.assign(ui, {view: 'lojas', check: null});
+  wa = null; report_ = null; await refresh();
+}
+
+/* ---------- Eventos ---------- */
+const running = new Set();
+async function run(fn, key) {
+  if (key && running.has(key)) return; if (key) running.add(key);
+  try { await fn(); } catch (err) { flash(err.message); if (live && data) refresh().catch(() => {}); } finally { running.delete(key); }
+}
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-act]'); if (!b || b.closest('.previa') || !actions[b.dataset.act]) return;
+  const {act: name, id} = b.dataset, fast = ['more', 'less'].includes(name);
+  run(() => actions[name](id), fast ? null : name + id);
+});
+root.addEventListener('input', ev => {
+  if (ev.target.id === 'search') { ui.query = ev.target.value; render(); }
+  const product = ev.target.dataset?.note; if (product) { const i = draft().find(i => i.product === product); if (i) i.note = ev.target.value; }
+});
+root.addEventListener('submit', async ev => {
+  const form = ev.target, kind = form.dataset.form; if (!kind) return; ev.preventDefault();
+  const a = Object.fromEntries(new FormData(form)), button = $('[type=submit]', form), error = $('.erro', form); button.disabled = true; if (error) error.hidden = true;
+  try {
+    if (kind === 'login') { await api('login', a); await refresh(); }
+    else { await act({type: 'settings', waAuto: a.waAuto === 'on', waText: a.waText}); flash('Mensagem salva.'); }
+  } catch (err) { if (error) { error.textContent = err.message; error.hidden = false; } else flash(err.message); } finally { button.disabled = false; }
+});
+
+/* ---------- Início ---------- */
+document.documentElement.dataset.theme = store.get('comanda-theme') || (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light');
+const token = location.pathname.match(/^\/c\/([-a-f0-9]{36})$/)?.[1] || new URLSearchParams(location.search).get('comanda');
+async function start() {
+  if (!globalThis.COMANDA_DEMO) {
+    let r; try { r = await fetch('/api/mode', {cache: 'no-store'}); } catch { throw Error('offline'); }
+    if (r.ok) live = (await r.json().catch(() => ({}))).mode === 'production'; else if (r.status !== 404) throw Error('offline');
+  }
+  if (!live) { demo = demoLoad(); demoSave(); }
+  if (token) return startGuest(root, live ? () => api('guest?token=' + encodeURIComponent(token)) : async () => { demo = demoLoad(); for (const s of demo.shops) { const g = guestView(s, token); if (g) return g; } throw Object.assign(Error(), {status: 410}); }, live ? '/api/guest/events?token=' + encodeURIComponent(token) : null);
+  await refresh();
+  // Reforço para quando o aviso em tempo real cai, e para os minutos na tela andarem.
+  setInterval(() => { if (!data || document.hidden) return; if (live) refresh().catch(() => {}); else render(); }, 20000);
+  addEventListener('online', () => refresh().catch(() => {})); document.addEventListener('visibilitychange', () => { if (!document.hidden && data) refresh().catch(() => {}); });
+}
+start().catch(() => { root.innerHTML = '<div class="carregando"><p>Não foi possível conectar ao sistema.</p><button type="button" class="btn principal"><span>Tentar de novo</span></button></div>'; $('button', root).onclick = () => location.reload(); });

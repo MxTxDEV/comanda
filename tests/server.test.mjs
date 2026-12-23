@@ -1,32 +1,229 @@
-import {test} from 'node:test';
+import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createServer} from 'node:net';
-test('API: autenticação, isolamento, pagamento, consulta pública e suporte',async t=>{
- const dir=await mkdtemp(join(tmpdir(),'comanda-test-'));
- const probe=createServer();await new Promise(r=>probe.listen(0,'127.0.0.1',r));const port=probe.address().port;await new Promise(r=>probe.close(r));
- const base='http://localhost:'+port;
- const child=spawn(process.execPath,['server.mjs'],{env:{...process.env,ROOT_EMAIL:'root@example.test',ROOT_PASSWORD:'local-test-password',SECURE_COOKIE:'false',PUBLIC_ORIGIN:base,DB_PATH:join(dir,'test.sqlite'),PORT:String(port)},stdio:['ignore','pipe','pipe']});
- t.after(async()=>{child.kill();await new Promise(r=>child.once('exit',r));await rm(dir,{recursive:true,force:true})});
- await new Promise((resolve,reject)=>{const tm=setTimeout(()=>reject(Error('servidor não iniciou')),10000);child.stdout.on('data',d=>{if(String(d).includes('iniciado')){clearTimeout(tm);resolve()}});child.once('error',reject);child.once('exit',()=>{clearTimeout(tm);reject(Error('servidor encerrou'))})});
- const client=()=>({cookie:''});const root=client(),guest=client();
- async function call(c,path,body,expected=200){const r=await fetch(base+'/api/'+path,{method:body===undefined?'GET':'POST',headers:{Origin:base,'Content-Type':'application/json',Cookie:c.cookie},...(body===undefined?{}:{body:JSON.stringify(body)})});const j=await r.json();assert.equal(r.status,expected,JSON.stringify(j));if(r.headers.get('set-cookie'))c.cookie=r.headers.get('set-cookie').split(';')[0];return j}
- await call(guest,'state',undefined,401);await call(root,'login',{email:'root@example.test',password:'local-test-password'});
- for(const n of ['um','dois'])await call(root,'platform',{type:'create',shop:n,name:'Dono',email:n+'@example.test',password:'local-test-password'});
- const {shops}=await call(root,'state');await call(root,'platform',{type:'enter',shop:shops[0].id});
- const state=c=>call(c,'state').then(d=>d.shop);
- const action=async(c,a,status=200)=>call(c,'action',{version:(await state(c)).version,...a},status);
- let s=await state(root);await action(root,{type:'open',table:s.tables[0].id});s=await state(root);const c=s.checks[0];
- await action(root,{type:'add',check:c.id,product:s.products[0].id,qty:2});
- assert.equal((await call(guest,'guest?token='+c.token)).total,2400);
- await action(root,{type:'shiftOpen',initial:5000});await action(root,{type:'pay',check:c.id,method:'Pix',amount:1000});await action(root,{type:'pay',check:c.id,method:'Dinheiro',amount:1400});
- const line=(await state(root)).checks[0].lines[0];
- for(const status of ['preparando','pronto','entregue'])await action(root,{type:'stage',check:c.id,line:line.id,status});
- await action(root,{type:'close',check:c.id});await call(guest,'guest?token='+c.token,undefined,404);
- const second=client();await call(second,'login',{email:'dois@example.test',password:'local-test-password'});assert.deepEqual((await state(second)).checks,[]);
- await action(second,{type:'add',check:c.id,product:s.products[0].id,qty:1},400);await call(second,'platform',{type:'enter',shop:shops[0].id},403);
- await call(root,'platform',{type:'exit'});assert((await call(root,'state')).platformAudit.length>8);
+import http from 'node:http';
+import {DatabaseSync} from 'node:sqlite';
+import {randomUUID} from 'node:crypto';
+import {createPool} from '../lib/postgres.mjs';
+
+// Precisa de um PostgreSQL. Cada teste cria um banco novo e apaga no fim; nada existente é tocado.
+const SERVER = process.env.TEST_DATABASE_URL;
+const it = (name, fn) => test(name, {skip: SERVER ? false : 'defina TEST_DATABASE_URL'}, fn);
+const admin = SERVER && createPool(SERVER, 2);
+async function newDatabase() { const name = 'comanda_teste_' + randomUUID().slice(0, 8), u = new URL(SERVER); u.pathname = '/' + name; await admin.query('CREATE DATABASE ' + name); return {url: u.href, drop: () => admin.query('DROP DATABASE ' + name + ' WITH (FORCE)')}; }
+const PASSWORD = 'local-test-password';
+const freePort = async () => { const s = http.createServer(); await new Promise(r => s.listen(0, '127.0.0.1', r)); const {port} = s.address(); await new Promise(r => s.close(r)); return port; };
+const until = async (fn, message, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end;) { const v = await fn(); if (v) return v; await new Promise(r => setTimeout(r, 40)); } assert.fail(message); };
+async function boot(url, extra = {}) {
+  const port = await freePort(), base = 'http://localhost:' + port;
+  const child = spawn(process.execPath, ['server.mjs'], {env: {...process.env, ROOT_EMAIL: 'root@example.test', ROOT_PASSWORD: PASSWORD, SECURE_COOKIE: 'false', PUBLIC_ORIGIN: base + '/', DATABASE_URL: url, SQLITE_PATH: '/nao-existe', PORT: String(port), EVOLUTION_API_URL: '', EVOLUTION_API_KEY: '', ...extra}, stdio: ['ignore', 'pipe', 'pipe']});
+  let log = ''; child.stderr.on('data', d => log += d);
+  await new Promise((ok, no) => { const t = setTimeout(() => no(Error('servidor não iniciou: ' + log)), 10000); child.stdout.on('data', d => { if (String(d).includes('iniciado')) { clearTimeout(t); ok(); } }); child.once('exit', () => { clearTimeout(t); no(Error('servidor encerrou: ' + log)); }); });
+  const call = async (c, path, body, expected = 200, headers = {}) => {
+    const r = await fetch(base + '/api/' + path, {method: body === undefined ? 'GET' : 'POST', headers: {Origin: base, 'Content-Type': 'application/json', Cookie: c.cookie || '', ...headers}, ...(body === undefined ? {} : {body: JSON.stringify(body)})});
+    const j = await r.json(); assert.equal(r.status, expected, path + ' ' + JSON.stringify(j));
+    if (r.headers.get('set-cookie')) c.cookie = r.headers.get('set-cookie').split(';')[0];
+    return j;
+  };
+  const login = async mail => { const c = {}; await call(c, 'login', {email: mail, password: PASSWORD}); return c; };
+  const shop = async c => (await call(c, 'state')).shop;
+  const act = (c, a, status = 200) => call(c, 'action', {op: randomUUID(), ...a}, status);
+  return {base, call, login, shop, act, log: () => log, stop: () => new Promise(r => { child.once('exit', r); child.kill('SIGTERM'); })};
+}
+async function listen(base, path, cookie = '') {
+  const ctrl = new AbortController(), r = await fetch(base + path, {headers: {Cookie: cookie}, signal: ctrl.signal}), events = [];
+  assert.equal(r.status, 200); assert.match(r.headers.get('content-type'), /event-stream/);
+  (async () => { try { for await (const chunk of r.body) for (const m of Buffer.from(chunk).toString().matchAll(/event: (\w+)/g)) events.push(m[1]); } catch {} })();
+  return {events, stop: () => ctrl.abort()};
+}
+
+// Evolution API de mentira: guarda o que recebeu e responde o que o teste mandar.
+const evo = {sent: [], reply: null, state: 'open'};
+let evoServer, base, app, root, one, two;
+before(async () => {
+  if (!SERVER) return;
+  evoServer = http.createServer(async (req, res) => {
+    let raw = ''; for await (const c of req) raw += c;
+    const json = (status, x) => { res.writeHead(status, {'Content-Type': 'application/json'}); res.end(JSON.stringify(x)); };
+    if (req.headers.apikey !== 'chave') return json(401, {});
+    if (req.url.startsWith('/message/sendText/')) { const m = {...JSON.parse(raw), instance: req.url.split('/').pop()}; evo.sent.push(m); const r = evo.reply?.(m); return r ? json(...r) : json(201, {key: {id: 'x'}}); }
+    if (req.url.startsWith('/instance/connectionState/')) return evo.state ? json(200, {instance: {state: evo.state}}) : json(404, {});
+    if (req.url.startsWith('/instance/connect/')) return evo.state ? json(200, {base64: 'data:image/png;base64,AAAA', code: '2@texto'}) : json(404, {});
+    if (req.url === '/instance/create') { evo.created = JSON.parse(raw); return json(201, {qrcode: {base64: 'data:image/png;base64,BBBB'}}); }
+    if (req.url.startsWith('/instance/logout/')) { evo.state = 'close'; return json(500, {}); }
+    if (req.url.startsWith('/instance/fetchInstances')) return json(200, [{name: decodeURIComponent(req.url.split('=')[1]), ownerJid: '5531988887777@s.whatsapp.net'}]);
+    json(404, {});
+  });
+  await new Promise(r => evoServer.listen(0, '127.0.0.1', r));
+  base = await newDatabase();
+  app = await boot(base.url, {EVOLUTION_API_URL: 'http://127.0.0.1:' + evoServer.address().port + '/', EVOLUTION_API_KEY: 'chave'});
+  root = await app.login('root@example.test');
+  for (const n of ['um', 'dois']) await app.call(root, 'platform', {type: 'create', shop: n, name: 'Dono', email: n + '@example.test', password: PASSWORD});
+  one = await app.login('um@example.test'); two = await app.login('dois@example.test');
+  for (const role of ['attendant', 'kitchen', 'cashier']) await app.call(one, 'team', {type: 'create', name: role, email: role + '@example.test', password: PASSWORD, role});
+});
+after(async () => { if (!SERVER) return; await app?.stop(); evoServer.close(); await base?.drop(); admin.end(); });
+
+it('fluxo completo: pedido, cozinha, pagamento, fechamento e link expirado', async () => {
+  const {call, act, shop} = app;
+  await call({}, 'state', undefined, 401);
+  let s = await shop(one);
+  const {check} = await act(one, {type: 'open', table: s.tables[0].id});
+  await act(one, {type: 'add', check, items: [{product: s.products[0].id, qty: 2}, {product: s.products[6].id, qty: 1}]});
+  s = await shop(one); const c = s.checks.find(c => c.id === check);
+  assert.deepEqual(c.lines.map(l => l.status), ['pendente', 'pronto'], 'bebida não passa pela cozinha');
+  assert.equal((await call({}, 'guest?token=' + c.token)).total, 3800);
+  await act(one, {type: 'shiftOpen', initial: 5000});
+  await act(one, {type: 'pay', check, method: 'Pix', amount: 1000, due: 3800});
+  await act(one, {type: 'pay', check, method: 'Pix', amount: 1000, due: 3800}, 400);
+  await act(one, {type: 'pay', check, method: 'Dinheiro', amount: 2800});
+  for (const status of ['preparando', 'pronto']) await act(one, {type: 'stage', check, line: c.lines[0].id, status});
+  await act(one, {type: 'close', check}, 400);
+  await act(one, {type: 'deliver', check}); await act(one, {type: 'close', check});
+  await call({}, 'guest?token=' + c.token, undefined, 410);
+  await call({}, 'guest?token=' + randomUUID(), undefined, 404);
+  s = await shop(one); assert.equal(s.cash.expected, 7800); assert.equal(s.cash.byMethod.Pix, 1000); assert.equal(s.week.received, 3800);
+  assert.equal((await call(one, 'report?periodo=hoje')).items[0].name, 'Espetinho de boi');
+});
+
+it('lojas isoladas e perfis só recebem o que usam', async () => {
+  const {call, act, shop, login} = app;
+  const s = await shop(one), {check} = await act(one, {type: 'open', table: s.tables[1].id, name: 'Ana', phone: '31 98888-1111'});
+  assert.deepEqual((await shop(two)).checks, []);
+  await act(two, {type: 'add', check, product: s.products[0].id, qty: 1}, 400);
+  await call(two, 'platform', {type: 'enter', shop: s.id}, 403);
+  const kitchen = await login('kitchen@example.test'), raw = JSON.stringify(await shop(kitchen));
+  assert(!raw.includes('988881111') && !raw.includes('Ana'), 'cozinha não vê cliente');
+  await act(kitchen, {type: 'pay', check, method: 'Pix', amount: 1}, 400);
+  await call(kitchen, 'report', undefined, 403); await call(kitchen, 'whatsapp', undefined, 403);
+  assert.equal((await shop(await login('attendant@example.test'))).cash, null);
+  await act(one, {type: 'discard', check});
+});
+
+it('duas pessoas ao mesmo tempo não se atrapalham; pedido repetido não duplica', async () => {
+  const {act, shop} = app, s = await shop(one);
+  const ids = await Promise.all([2, 3, 4, 5].map(async i => (await act(one, {type: 'open', table: s.tables[i].id})).check));
+  await Promise.all(ids.flatMap(check => [1, 2, 3].map(() => act(one, {type: 'add', check, product: s.products[0].id, qty: 1}))));
+  const op = randomUUID(), a = {op, type: 'add', check: ids[0], product: s.products[1].id, qty: 5};
+  assert.deepEqual(await act(one, a), await act(one, a));
+  const now = await shop(one);
+  assert.equal(now.checks.find(c => c.id === ids[0]).lines.length, 4);
+  for (const id of ids.slice(1)) assert.equal(now.checks.find(c => c.id === id).lines.length, 3);
+});
+
+it('WhatsApp: envia ao abrir, link abre a comanda ao vivo e morre ao fechar', async () => {
+  const {base, act, shop, call} = app; evo.sent.length = 0;
+  const s = await shop(one), {check} = await act(one, {type: 'open', table: s.tables[6].id, name: 'João Silva', phone: '(31) 97777-2222'});
+  const m = await until(() => evo.sent[0], 'mensagem não saiu');
+  assert.equal(m.number, '5531977772222'); assert.equal(m.instance, 'comanda_' + s.id);
+  assert.match(m.text, /^Olá, João! Aqui é um. Sua comanda está aberta: Mesa 07/);
+  const link = m.text.match(/https?:\S+/)[0], token = link.split('/').pop(); assert(link.startsWith(base + '/c/'));
+  const page = await fetch(link); assert.equal(page.status, 200); assert.match(await page.text(), /noindex/);
+  await until(async () => (await shop(one)).checks.find(c => c.id === check).wa?.status === 'enviado', 'status não chegou na tela');
+  const guest = await listen(base, '/api/guest/events?token=' + token);
+  await act(one, {type: 'add', check, product: s.products[8].id, qty: 1});
+  await until(() => guest.events.includes('mudou'), 'cliente não foi avisado');
+  const view = await call({}, 'guest?token=' + token); assert.equal(view.total, 600);
+  assert(!JSON.stringify(view).includes('João') && !JSON.stringify(view).includes('97777'), 'página pública não mostra dados pessoais');
+  await act(one, {type: 'pay', check, method: 'Pix', amount: 600}); await act(one, {type: 'deliver', check}); await act(one, {type: 'close', check});
+  await until(() => guest.events.includes('encerrada'), 'cliente não soube do fechamento');
+  await call({}, 'guest?token=' + token, undefined, 410); await call({}, 'guest/events?token=' + token, undefined, 410);
+});
+
+it('WhatsApp: número errado avisa, trocar número mata o link antigo, falha passageira tenta de novo', async () => {
+  const {act, shop, call} = app; evo.sent.length = 0;
+  const s = await shop(one), get = async id => (await shop(one)).checks.find(c => c.id === id);
+  await act(one, {type: 'open', table: s.tables[7].id, phone: '31 1234'}, 400);
+  evo.reply = () => [400, {response: {message: [{exists: false}]}}];
+  const {check} = await act(one, {type: 'open', table: s.tables[7].id, phone: '31966660000'});
+  await until(async () => (await get(check)).wa?.status === 'falhou', 'falha não apareceu');
+  assert.match((await get(check)).wa.error, /não tem WhatsApp/); assert.equal(evo.sent.length, 1);
+  const old = (await get(check)).token; let n = 0; evo.reply = () => n++ ? null : [500, {message: 'Connection Closed'}];
+  await act(one, {type: 'contact', check, phone: '31966661111', name: ''});
+  await call({}, 'guest?token=' + old, undefined, 404);
+  await until(() => evo.sent.length === 3, 'não tentou de novo', 12000); evo.reply = null;
+  await until(async () => (await get(check)).wa.status === 'enviado', 'reenvio não registrado');
+  assert.match(evo.sent[2].text, /^Olá! Aqui é/); await call({}, 'guest?token=' + (await get(check)).token);
+  await call(one, 'whatsapp', {type: 'resend', check}, 400);
+  await act(one, {type: 'discard', check});
+});
+
+it('WhatsApp: conectar por QR code, ver número e desconectar', async () => {
+  const {call} = app;
+  assert.deepEqual(await call(one, 'whatsapp'), {configured: true, state: 'open', number: '5531988887777'});
+  await call(one, 'whatsapp', {type: 'disconnect'}); assert.equal((await call(one, 'whatsapp')).state, 'close');
+  evo.state = null; assert.match((await call(one, 'whatsapp', {type: 'connect'})).qr, /BBBB$/); assert.match(evo.created.instanceName, /^comanda_/); evo.state = 'open';
+});
+
+it('equipe: desativar corta o acesso na hora e redefinir senha funciona', async () => {
+  const {call, login, shop} = app, c = await login('cashier@example.test'), users = (await shop(one)).users, id = users.find(u => u.role === 'cashier').id;
+  await call(one, 'team', {type: 'toggle', id}); await call(c, 'state', undefined, 401); await call({}, 'login', {email: 'cashier@example.test', password: PASSWORD}, 401);
+  await call(one, 'team', {type: 'toggle', id}); await call(one, 'team', {type: 'password', id, password: 'outra-senha-bem-grande'}); await call({}, 'login', {email: 'cashier@example.test', password: 'outra-senha-bem-grande'});
+  await call(one, 'team', {type: 'toggle', id: users.find(u => u.role === 'owner').id}, 400); await call(two, 'team', {type: 'toggle', id}, 400);
+});
+
+it('segurança: origem, tentativas por pessoa, erros internos e arquivos', async () => {
+  const {call, base, log} = app;
+  await call(one, 'action', {type: 'rename', name: 'x'}, 403, {Origin: 'https://outro.test'});
+  for (let i = 0; i < 10; i++) await call({}, 'login', {email: 'um@example.test', password: 'errada'}, 401, {'X-Forwarded-For': '1.1.1.1'});
+  await call({}, 'login', {email: 'um@example.test', password: PASSWORD}, 429, {'X-Forwarded-For': '1.1.1.1'});
+  await call({}, 'login', {email: 'um@example.test', password: PASSWORD}, 200, {'X-Forwarded-For': '2.2.2.2'});
+  await call({}, 'login', {email: 'dois@example.test', password: PASSWORD}, 200, {'X-Forwarded-For': '1.1.1.1'});
+  for (const p of ['/server.mjs', '/../server.mjs', '/lib/db.mjs', '/%2e%2e/package.json']) assert.equal((await fetch(base + p)).status, 404);
+  for (const bad of ['null', '[]', '{', '"x"']) { const r = await fetch(base + '/api/action', {method: 'POST', headers: {Origin: base, 'Content-Type': 'application/json', Cookie: one.cookie}, body: bad}); assert.equal(r.status, 400); assert.equal((await r.json()).error, 'Pedido inválido.'); }
+  const page = await fetch(base + '/'), etag = page.headers.get('etag'); assert.equal((await fetch(base + '/', {headers: {'If-None-Match': etag}})).status, 304);
+  await call({}, 'health'); assert(!/Erro interno/.test(log()), log());
+});
+
+it('suporte entra, sai e suspensão derruba loja e links', async () => {
+  const {call, act, shop} = app, id = (await shop(two)).id, s = await shop(two), {check} = await act(two, {type: 'open', table: s.tables[0].id}), token = (await shop(two)).checks.find(c => c.id === check).token;
+  await call(root, 'platform', {type: 'enter', shop: id}); assert.equal((await shop(root)).id, id); await call(root, 'platform', {type: 'exit'});
+  await call(root, 'platform', {type: 'toggle', shop: id}); await call(two, 'state', undefined, 401); await call({}, 'guest?token=' + token, undefined, 410);
+  const st = await call(root, 'state'); assert.equal(st.shops.find(x => x.id === id).active, false); assert(st.platformAudit.some(x => x.shop === 'dois'));
+});
+
+it('SQLite da versão anterior entra no PostgreSQL sem perder nada, uma única vez', async () => {
+  const d = await mkdtemp(join(tmpdir(), 'comanda-antigo-'));
+  const old = new DatabaseSync(join(d, 'test.sqlite'));
+  old.exec('CREATE TABLE shops(id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL, password TEXT NOT NULL, role TEXT NOT NULL, shop TEXT REFERENCES shops(id));');
+  const shop = randomUUID(), token = randomUUID(), t = randomUUID(), at = i => new Date(Date.now() - i * 3600000).toISOString();
+  const line = {id: randomUUID(), productId: 'p', name: 'Boi', price: 1000, qty: 1, note: '', status: 'entregue', createdAt: at(1)};
+  const checks = Array.from({length: 60}, (_, i) => ({id: randomUUID(), token: randomUUID(), table: t, name: '', openedAt: at(i), closedAt: at(i), status: 'fechada', lines: [line], payments: [{id: randomUUID(), method: 'Pix', amount: 1000, shift: 'velho', at: at(i)}]}));
+  checks.push({id: randomUUID(), token, table: t, name: '', openedAt: at(0), status: 'aberta', lines: [{...line, status: 'pendente'}], payments: []});
+  old.prepare('INSERT INTO shops VALUES(?,?)').run(shop, JSON.stringify({id: shop, name: 'Antiga', active: true, products: [{id: 'p', name: 'Boi', category: 'Bebidas', price: 1000, icon: '🥩', active: true}], tables: [{id: t, name: 'Mesa 1'}], checks, shifts: [], audit: [], users: [], version: 7})); old.close();
+  const target = await newDatabase(), env = {SQLITE_PATH: join(d, 'test.sqlite')}; let app = await boot(target.url, env);
+  try {
+    assert.equal((await app.call({}, 'guest?token=' + token)).total, 1000);
+    const r = await app.login('root@example.test'); await app.call(r, 'platform', {type: 'enter', shop});
+    const s = await app.shop(r); assert.equal(s.checks.length, 21); assert.equal(s.products[0].kitchen, false);
+    const rep = await app.call(r, 'report?periodo=7'); assert.equal(rep.closed, 60); assert.equal(rep.received, 60000);
+    await app.act(r, {type: 'rename', name: 'Nome novo'}); await app.stop(); app = await boot(target.url, env);
+    const again = await app.login('root@example.test'), st = await app.call(again, 'state'); assert.deepEqual(st.shops.map(x => x.name), ['Nome novo'], 'a importação só roda uma vez');
+  } finally { await app.stop(); await target.drop(); await rm(d, {recursive: true, force: true}); }
+});
+
+it('banco: valores, erros, transação desfeita e conexão derrubada', async () => {
+  const pool = createPool(SERVER, 3);
+  const odd = 'ação 🍢 \' " \\ $1 \n'; const r = await pool.one('SELECT $1::text AS t, $2::jsonb AS j, $3::bigint AS n, $4::boolean AS b, $5::text AS v', [odd, {x: [odd]}, 1798042185000, false, null]);
+  assert.deepEqual(r, {t: odd, j: {x: [odd]}, n: 1798042185000, b: false, v: null});
+  const big = 'é'.repeat(700000); assert.equal((await pool.one('SELECT $1::text AS t', [big])).t, big);
+  await assert.rejects(pool.query('SELECT nada'), e => e.code === '42703'); assert.equal((await pool.one('SELECT 1 AS n')).n, 1);
+  await pool.query('CREATE TABLE IF NOT EXISTS teste_tx(n INT)');
+  try {
+    await assert.rejects(pool.transaction(async () => { await pool.query('INSERT INTO teste_tx VALUES(1)'); throw Error('para'); }), /para/);
+    assert.equal((await pool.one('SELECT count(*) AS n FROM teste_tx')).n, 0);
+    assert.deepEqual((await Promise.all(Array.from({length: 40}, (_, n) => pool.one('SELECT $1::int AS n', [n])))).map(x => x.n), Array.from({length: 40}, (_, n) => n));
+    await admin.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name='id-comanda' AND pid<>pg_backend_pid() AND datname=current_database() AND state='idle'");
+    await pool.transaction(() => pool.query('INSERT INTO teste_tx VALUES(2)')); assert.equal((await pool.one('SELECT count(*) AS n FROM teste_tx')).n, 1);
+  } finally { await pool.query('DROP TABLE teste_tx'); pool.end(); }
+  const wrong = new URL(SERVER); wrong.password = 'errada'; const bad = createPool(wrong.href, 1); await assert.rejects(bad.query('SELECT 1'), e => e.code === '28P01'); await assert.rejects(bad.query('SELECT 1'), e => e.code === '28P01');
+});
+
+it('o mesmo pedido repetido ao mesmo tempo entra uma vez só, e a loja não fica travada', async () => {
+  const {act, shop} = app, s = await shop(one), {check} = await act(one, {type: 'open', table: s.tables[9].id}), op = randomUUID();
+  await Promise.all(Array.from({length: 15}, () => act(one, {op, type: 'add', check, product: s.products[0].id, qty: 1})));
+  assert.equal((await shop(one)).checks.find(c => c.id === check).lines.length, 1);
 });

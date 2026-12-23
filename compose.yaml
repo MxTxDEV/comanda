@@ -4,12 +4,34 @@ services:
     ports:
       - '127.0.0.1:3000:3000'
     environment:
+      DATABASE_URL: postgres://comanda:${POSTGRES_PASSWORD:?configure POSTGRES_PASSWORD}@banco:5432/comanda
       ROOT_EMAIL: ${ROOT_EMAIL:?configure ROOT_EMAIL}
       ROOT_PASSWORD: ${ROOT_PASSWORD:?configure ROOT_PASSWORD}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
       SECURE_COOKIE: ${SECURE_COOKIE:-true}
+      EVOLUTION_API_URL: ${EVOLUTION_API_URL:-}
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-}
     volumes:
+      # Volume da versão antiga (SQLite). Serve só para importar os dados na primeira vez.
       - comanda-data:/data
+    depends_on:
+      banco:
+        condition: service_healthy
+    restart: unless-stopped
+  banco:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: comanda
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?configure POSTGRES_PASSWORD}
+      POSTGRES_DB: comanda
+    volumes:
+      - comanda-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U comanda -d comanda']
+      interval: 5s
+      timeout: 5s
+      retries: 20
     restart: unless-stopped
 volumes:
   comanda-data:
+  comanda-postgres:
