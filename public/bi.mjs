@@ -1,5 +1,5 @@
 // Cálculos dos relatórios. Roda igual no servidor e na demonstração.
-import {ZONE, methods, total, liveLines, livePayments, dayOf, period, report, tableName} from './core.mjs';
+import {ZONE, methods, total, liveLines, livePayments, dayOf, period, report, tableName, isDelivery} from './core.mjs';
 
 const DAY = 86400000;
 const clock = new Intl.DateTimeFormat('en-GB', {timeZone: ZONE, hour: '2-digit', minute: '2-digit', hour12: false});
@@ -34,8 +34,9 @@ export function insights(s, checks, kind, now = Date.now()) {
   const days = span(from, to), prevDays = span(prevFrom, prevTo), hours = Array.from({length: 24}, (_, h) => h);
   const slots = (hourly ? hours.map(h => ({key: h, label: String(h).padStart(2, '0') + 'h'})) : days.map(day => ({key: day, label: day}))).map(x => ({...x, received: 0, prev: 0, closed: 0, prevClosed: 0, sold: 0, prevSold: 0}));
   const slotOf = (x, list) => hourly ? slots[x.hour] : slots[list.indexOf(x.day)];
-  const now_ = {received: 0, closed: 0, sold: 0, items: 0, stay: 0, cancelled: 0}, old = {...now_};
-  const items = new Map(), cats = new Map(), team = new Map(), kitchen = new Map(), tables = new Map(), reasons = new Map(), byDay = new Map();
+  const now_ = {received: 0, closed: 0, sold: 0, items: 0, stay: 0, seated: 0, cancelled: 0}, old = {...now_};
+  const items = new Map(), cats = new Map(), team = new Map(), kitchen = new Map(), tables = new Map(), reasons = new Map(), byDay = new Map(), districts = new Map(), couriers = new Map();
+  const delivery = {orders: 0, fees: 0, minutes: 0, timed: 0, cancelled: 0};
   // “Hoje” sozinho não forma mapa: nesse caso ele mostra as últimas quatro semanas.
   const heat = Array.from({length: 7}, () => Array(24).fill(0)), heatDays = hourly ? span(addDays(to, -27), to) : days, perHour = Array(24).fill(0);
   const bump = (map, key, seed, change) => { if (!map.has(key)) map.set(key, seed()); change(map.get(key)); };
@@ -47,6 +48,7 @@ export function insights(s, checks, kind, now = Date.now()) {
       else if (before(x)) { old.received += p.amount; const slot = slotOf(x, prevDays); if (slot) slot.prev += p.amount; }
     }
     if (c.status === 'descartada') continue;
+    if (c.status === 'cancelada' && isDelivery(c) && inside(local(c.closedAt))) delivery.cancelled++;
     for (const l of c.lines) if (l.status === 'cancelado') {
       const x = local(l.stageAt || l.createdAt), value = l.qty * l.price;
       if (inside(x)) { now_.cancelled += value; bump(reasons, (l.reason || 'Sem motivo').toLowerCase(), () => ({name: l.reason || 'Sem motivo', qty: 0, value: 0}), r => { r.qty += l.qty; r.value += value; }); }
@@ -58,11 +60,20 @@ export function insights(s, checks, kind, now = Date.now()) {
     if (x.day >= heatDays[0] && x.day <= to) for (const l of liveLines(c)) { const at = local(l.createdAt); heat[weekdayOf(at.day)][at.hour] += l.qty * l.price; if (current) perHour[at.hour] += l.qty * l.price; }
     if (!current && !past) { if (x.day < from) bump(byDay, x.day, () => [], d => d.push([c.closedAt, value])); continue; }
     const side = current ? now_ : old, slot = slotOf(x, current ? days : prevDays), lines = liveLines(c), stay = Math.min(720, Math.max(0, (new Date(c.closedAt) - new Date(c.openedAt)) / 60000));
-    side.closed++; side.sold += value; side.stay += stay; for (const l of lines) side.items += l.qty;
+    side.closed++; side.sold += value; if (!isDelivery(c)) { side.stay += stay; side.seated++; } for (const l of lines) side.items += l.qty;
     if (slot) { slot[current ? 'closed' : 'prevClosed']++; slot[current ? 'sold' : 'prevSold'] += value; }
     bump(byDay, x.day, () => [], d => d.push([c.closedAt, value]));
     if (!current) continue;
-    bump(tables, tableName(s, c), () => ({name: tableName(s, c), value: 0, closed: 0, stay: 0}), t => { t.value += value; t.closed++; t.stay += stay; });
+    // Todo delivery entra como um lugar só, e sem a taxa: aqui a soma bate com a dos produtos.
+    const place = isDelivery(c) ? 'Delivery' : tableName(s, c), fee = isDelivery(c) ? c.fee || 0 : 0;
+    bump(tables, place, () => ({name: place, value: 0, closed: 0, stay: 0}), t => { t.value += value - fee; t.closed++; t.stay += stay; });
+    if (isDelivery(c)) {
+      delivery.orders++; delivery.fees += fee;
+      if (c.deliveredAt) { delivery.minutes += Math.min(720, Math.max(0, (new Date(c.deliveredAt) - new Date(c.openedAt)) / 60000)); delivery.timed++; }
+      const district = c.address?.district || 'Sem bairro';
+      bump(districts, district.toLowerCase(), () => ({name: district, value: 0, closed: 0, fees: 0}), d => { d.value += value; d.closed++; d.fees += fee; });
+      if (c.courierName) bump(couriers, c.courierName, () => ({name: c.courierName, value: 0, closed: 0, fees: 0}), d => { d.value += value; d.closed++; d.fees += fee; });
+    }
     for (const l of lines) {
       const p = products.get(l.productId), v = l.qty * l.price, category = p?.category || 'Outros';
       bump(items, l.name, () => ({name: l.name, icon: l.icon || p?.icon || '', photo: p?.photo || '', category, qty: 0, value: 0}), i => { i.qty += l.qty; i.value += v; });
@@ -84,9 +95,10 @@ export function insights(s, checks, kind, now = Date.now()) {
   }
   const pair = (f = x => x) => [Math.round(f(now_)), Math.round(f(old))], mean = (x, key) => x.closed ? x[key] / x.closed : 0, byValue = map => [...map.values()].sort((a, b) => b.value - a.value);
   const result = {...base, kind, prevFrom, prevTo, hourly,
-    kpis: {received: pair(x => x.received), closed: pair(x => x.closed), ticket: pair(x => mean(x, 'sold')), items: pair(x => x.items), stay: pair(x => mean(x, 'stay')), cancelled: pair(x => x.cancelled)},
+    kpis: {received: pair(x => x.received), closed: pair(x => x.closed), ticket: pair(x => mean(x, 'sold')), items: pair(x => x.items), stay: pair(x => x.seated ? x.stay / x.seated : 0), cancelled: pair(x => x.cancelled)},
     slots: hourly ? slots.filter((x, i) => slots.some((y, j) => j <= i && (y.received || y.prev || y.closed)) && slots.some((y, j) => j >= i && (y.received || y.prev || y.closed))) : slots,
     candles: candles.slice(-31), products: byValue(items), categories: byValue(cats), team: byValue(team), tables: byValue(tables).map(t => ({...t, stay: Math.round(t.stay / t.closed)})), reasons: byValue(reasons),
+    delivery: {orders: delivery.orders, fees: delivery.fees, cancelled: delivery.cancelled, minutes: delivery.timed ? Math.round(delivery.minutes / delivery.timed) : 0, districts: byValue(districts), couriers: byValue(couriers)},
     kitchen: [...kitchen.values()].map(({sum, n, ...k}) => ({...k, n, minutes: Math.round(sum / n * 10) / 10})).sort((a, b) => b.minutes - a.minutes), heat};
   result.highlights = highlights(result, perHour);
   return result;

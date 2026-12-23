@@ -264,3 +264,53 @@ it('fotos: sobe, aparece para o cliente, troca apaga a antiga e uma loja não us
   const second = (await send(one, jpeg(2))).photo; await save(one, second); assert.equal((await fetch(base + '/foto/' + first)).status, 404); assert.equal((await fetch(base + '/foto/' + second)).status, 200);
   await save(one, ''); assert.equal((await fetch(base + '/foto/' + second)).status, 404); assert.equal((await fetch(base + '/foto/' + randomUUID())).status, 404);
 });
+
+it('delivery: pedido com taxa do bairro, link no WhatsApp, cozinha sem endereço, saída, entrega e fechamento', async () => {
+  const {act, shop, call, login} = app; evo.sent.length = 0;
+  for (const role of ['attendant', 'kitchen', 'cashier']) await call(one, 'team', {type: 'create', name: role + ' do delivery', email: 'entrega-' + role + '@example.test', password: PASSWORD, role});
+  const attendant = await login('entrega-attendant@example.test'), kitchen = await login('entrega-kitchen@example.test'), cashier = await login('entrega-cashier@example.test');
+  await act(attendant, {type: 'zone', name: 'Centro', fee: 600}, 400);
+  await act(one, {type: 'zone', name: 'Centro', fee: 600}); await act(one, {type: 'courier', name: 'Marcos'});
+  let s = await shop(attendant); assert.equal(s.zones[0].fee, 600); assert.equal(s.couriers[0].name, 'Marcos');
+  const {check} = await act(attendant, {type: 'deliveryOpen', name: 'Rita Alves', phone: '(31) 96666-1111', street: 'Rua Um', number: '10', district: 'centro', payMethod: 'Pix'});
+  const m = await until(() => evo.sent[0], 'mensagem do delivery não saiu');
+  assert.match(m.text, /^Olá, Rita! Aqui é um\. Recebemos seu pedido: Delivery nº \d+/); const token = m.text.match(/https?:\S+/)[0].split('/').pop();
+  await act(attendant, {type: 'add', check, items: [{product: s.products[0].id, qty: 1}]});
+  let guest = await call({}, 'guest?token=' + token); assert.equal(guest.kind, 'delivery'); assert.equal(guest.step, 'recebido'); assert.equal(guest.total, 1800);
+  assert(!/Rita|Rua Um|96666/.test(JSON.stringify(guest)), 'página pública sem dados pessoais');
+  const forKitchen = await shop(kitchen); assert(!/Rita|Rua Um|96666/.test(JSON.stringify(forKitchen)), 'cozinha não recebe endereço nem telefone');
+  const line = forKitchen.checks.find(c => c.id === check).lines[0].id;
+  for (const status of ['preparando', 'pronto']) await act(kitchen, {type: 'stage', check, line, status});
+  await act(kitchen, {type: 'stage', check, line, status: 'entregue'}, 400);
+  await act(attendant, {type: 'dispatch', check}, 400);
+  await act(attendant, {type: 'dispatch', check, courier: (await shop(one)).couriers[0].id});
+  guest = await call({}, 'guest?token=' + token); assert.equal(guest.step, 'saiu');
+  await act(attendant, {type: 'deliveryDone', check});
+  await act(cashier, {type: 'pay', check, method: 'Pix', amount: 1800, due: 1800}); await act(cashier, {type: 'close', check});
+  await call({}, 'guest?token=' + token, undefined, 410);
+  s = await shop(one); const done = s.checks.find(c => c.id === check);
+  assert.equal(done.status, 'fechada'); assert.equal(done.courierName, 'Marcos'); assert.equal(done.address.street, 'Rua Um', 'o dono ainda vê o endereço nas últimas fechadas');
+  assert.equal((await shop(cashier)).checks.find(c => c.id === check).address.street, undefined, 'para a equipe, pedido encerrado fica só com o bairro');
+});
+
+it('pedido pelo link: cliente pede sem login, equipe aceita, e o link não serve para outra comanda', async () => {
+  const {base, act, shop, call} = app;
+  let s = await shop(one); const table = s.tables.find(t => !s.checks.some(c => c.status === 'aberta' && c.table === t.id));
+  const {check} = await act(one, {type: 'open', table: table.id});
+  s = await shop(one); const c = s.checks.find(x => x.id === check), product = s.products[0].id;
+  const order = (body, status = 200, headers = {}) => call({}, 'guest/order', body, status, headers);
+  await order({token: c.token, items: [{product, qty: 1}]}, 403, {Origin: 'https://outro.example'});
+  await order({token: '00000000-0000-4000-8000-000000000000', items: [{product, qty: 1}]}, 404);
+  await order({token: c.token, items: [{product: 'nao-existe', qty: 1}]}, 400);
+  const op = randomUUID();
+  await order({token: c.token, op, items: [{product, qty: 2, note: 'Sem sal'}]}); await order({token: c.token, op, items: [{product, qty: 2}]});
+  const guest = await call({}, 'guest?token=' + c.token); assert.equal(guest.requests.length, 1, 'pedido repetido entra uma vez só'); assert(guest.menu.length > 0);
+  s = await shop(one); const r = s.checks.find(x => x.id === check).requests[0]; assert.equal(r.lines[0].note, 'Sem sal');
+  await act(one, {type: 'requestAccept', check, request: r.id});
+  assert.equal((await call({}, 'guest?token=' + c.token)).total, 2400);
+  await act(one, {type: 'pay', check, method: 'Pix', amount: 2400}); await act(one, {type: 'cancelLine', check, line: (await shop(one)).checks.find(x => x.id === check).lines[0].id, reason: 'teste'}, 400);
+  for (const l of (await shop(one)).checks.find(x => x.id === check).lines) for (const status of ['preparando', 'pronto', 'entregue']) await act(one, {type: 'stage', check, line: l.id, status});
+  await act(one, {type: 'close', check});
+  await order({token: c.token, items: [{product, qty: 1}]}, 410);
+  assert(base);
+});

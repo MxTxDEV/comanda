@@ -161,6 +161,24 @@ const server = http.createServer(async (req, res) => {
       if (req.headers.origin !== expected) return reply(res, 403, {error: 'Endereço não autorizado. Confira PUBLIC_ORIGIN.'});
       if (!String(req.headers['content-type']).startsWith(p === '/api/photo' ? 'image/' : 'application/json')) return reply(res, 415, {error: 'Pedido inválido.'});
     }
+    /* Cliente pede pelo link: sem login, só com o link válido da comanda aberta. */
+    if (p === '/api/guest/order' && req.method === 'POST') {
+      const a = await body(req), token = typeof a.token === 'string' && /^[-a-f0-9]{36}$/.test(a.token) ? a.token : '', ip = clientIp(req);
+      if (blocked('pedido ' + ip, 40) || blocked('link ' + token, 12)) return reply(res, 429, {error: 'Muitos pedidos seguidos. Aguarde alguns minutos ou chame alguém da equipe.'});
+      countAttempt('pedido ' + ip); countAttempt('link ' + token);
+      const link = token ? await one('SELECT shop,check_id,open FROM comanda.links WHERE token=$1', [token]) : null;
+      if (!link) return reply(res, 404, {error: 'Link inválido.'});
+      if (!link.open) return reply(res, 410, {error: 'Comanda encerrada.'});
+      await tx(async () => {
+        const s = await getShop(link.shop, true), c = s?.checks.find(c => c.id === link.check_id && c.token === token && c.status === 'aberta');
+        if (!c || !s.active) throw new Aviso('Esta comanda não está mais aberta.');
+        if (await previousOp(a.op)) return;
+        apply(s, {type: 'guestOrder', check: c.id, items: a.items}, 'guest', 'Cliente pelo link');
+        await saveShop(s); await recordOp(a.op, c.id);
+      });
+      live.publish(link.shop, link.check_id);
+      return reply(res, 200, {ok: true});
+    }
     if (p === '/api/login' && req.method === 'POST') {
       const a = await body(req), mail = email(a.email), ip = clientIp(req), byIp = 'ip ' + ip, byUser = 'usuario ' + ip + ' ' + mail;
       if (blocked(byIp, 60) || blocked(byUser, 10)) return reply(res, 429, {error: 'Muitas tentativas. Aguarde 10 minutos.'});
@@ -308,7 +326,7 @@ const server = http.createServer(async (req, res) => {
         if (c) {
           await syncLink(s, c);
           if (c.status !== 'aberta') await wa.cancelPending(c.id);
-          else if (a.type === 'open' ? s.settings.waAuto : a.type === 'contact' && (c.token !== token || !(await wa.lastMessages(shopId))[c.id])) await wa.enqueue(s, c, req.headers.origin);
+          else if (['open', 'deliveryOpen'].includes(a.type) ? s.settings.waAuto : ['contact', 'deliveryEdit'].includes(a.type) && (c.token !== token || !(await wa.lastMessages(shopId))[c.id])) await wa.enqueue(s, c, req.headers.origin);
           if (a.type === 'contact' && !c.phone) await wa.cancelPending(c.id);
         }
         await saveShop(s);
