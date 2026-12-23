@@ -86,14 +86,21 @@ function fillExample(s) {
   const line = (i, qty, status, min, note = '') => { const p = s.products[i]; return {id: uid(), productId: p.id, name: p.name, icon: p.icon, price: p.price, qty, note, status, ...(p.kitchen ? {} : {direct: true}), createdAt: ago(min), stageAt: ago(Math.max(1, min - 4))}; };
   const shift = {id: uid(), initial: 5000, openedAt: ago(200), openedBy: 'Proprietário', movements: []};
   s.shifts.push(shift);
-  const day = 1440;
-  for (let i = 6; i >= 0; i--) {
-    const rounds = [5, 4, 3, 4, 6, 8, 3][i];
-    for (let k = 0; k < rounds; k++) {
-      const at = ago(i * day + 15 + k * 22), a = s.products[(i + k) % 6], b = s.products[6 + (i * 2 + k) % 5];
-      const lines = [[a, 2 + k % 3], [b, 1 + (i + k) % 3]].map(([p, qty]) => ({id: uid(), productId: p.id, name: p.name, icon: p.icon, price: p.price, qty, note: '', status: 'entregue', createdAt: at, stageAt: at}));
-      const c = {id: uid(), number: ++s.seq, token: uid(), table: s.tables[k % 10].id, name: '', phone: '', openedAt: at, closedAt: at, status: 'fechada', lines, payments: []};
-      c.payments.push({id: uid(), method: methods[(i + k + 1) % 3], amount: total(c), shift: i === 0 ? shift.id : 'historico-' + i, at});
+  // Três meses de movimento fictício, com fim de semana forte, almoço fraco e jantar cheio. Sempre os mesmos números.
+  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, pick = list => { let x = rnd() * list.reduce((n, [, w]) => n + w, 0); return list.find(([, w]) => (x -= w) <= 0)?.[0] ?? list[0][0]; };
+  const people = [['Bianca', 5], ['Diego', 4], ['Larissa', 3]], hours = [[11, 2], [12, 4], [13, 3], [17, 2], [18, 6], [19, 10], [20, 13], [21, 11], [22, 6]], menu = [[0, 14], [1, 11], [2, 6], [3, 9], [4, 5], [5, 4], [6, 13], [7, 7], [8, 8], [9, 4], [10, 5]];
+  const strength = [5, 0, 3, 4, 6, 10, 11], cook = [9, 8, 11, 5, 14, 13], midnight = Date.parse(today() + 'T00:00:00-03:00');
+  for (let back = 100; back >= 0; back--) {
+    const start = midnight - back * 86400000, weekday = new Date(start + 43200000).getUTCDay(), rounds = Math.round(strength[weekday] * (1.15 - back / 400) * (.75 + rnd() * .5));
+    const opened = Array.from({length: rounds}, () => start + pick(hours) * 3600000 + Math.floor(rnd() * 60) * 60000).sort((a, b) => a - b);
+    for (const t of opened) {
+      const stay = Math.round(35 + rnd() * 75), end = t + stay * 60000; if (end > Date.now() - 60000) continue;
+      const by = pick(people), chosen = new Set(), lines = [];
+      for (let n = 2 + Math.floor(rnd() * 3); n > 0; n--) chosen.add(pick(menu));
+      for (const k of chosen) { const p = s.products[k], at = t + Math.round(rnd() * stay * .4) * 60000, ready = at + (cook[k] || 6) * (.6 + rnd()) * 60000, drop = rnd() < .02; lines.push({id: uid(), productId: p.id, name: p.name, icon: p.icon, price: p.price, qty: 1 + Math.floor(rnd() * (k < 4 || k > 5 ? 4 : 2)), note: '', by, status: drop ? 'cancelado' : 'entregue', ...(drop ? {reason: pick([['Cliente desistiu', 3], ['Pedido errado', 2], ['Demorou', 1]])} : {}), ...(p.kitchen ? {readyAt: new Date(ready).toISOString()} : {direct: true}), createdAt: new Date(at).toISOString(), stageAt: new Date(ready).toISOString()}); }
+      const c = {id: uid(), number: ++s.seq, token: uid(), table: s.tables[Math.floor(rnd() * 10)].id, name: '', phone: '', openedAt: new Date(t).toISOString(), closedAt: new Date(end).toISOString(), status: 'fechada', lines, payments: []};
+      if (!total(c)) continue;
+      c.payments.push({id: uid(), method: pick([['Pix', 5], ['Cartão', 4], ['Dinheiro', 2]]), amount: total(c), shift: back ? 'historico-' + back : shift.id, at: c.closedAt});
       s.checks.push(c);
     }
   }
@@ -136,6 +143,7 @@ export function period(kind) {
   const to = today(), back = n => dayOf(Date.now() - n * 86400000);
   if (kind === 'hoje') return [to, to];
   if (kind === '30') return [back(29), to];
+  if (kind === '90') return [back(89), to];
   if (kind === 'mes') return [to.slice(0, 8) + '01', to];
   return [back(6), to];
 }
@@ -178,7 +186,7 @@ export function apply(s, a, role = 'owner', actor = 'Demonstração') {
       const lines = items.map(it => {
         const p = need(s.products.find(p => p.id === it?.product && p.active), 'Um dos produtos não está mais disponível.');
         if (!Number.isInteger(it.qty) || it.qty < 1 || it.qty > 99) fail('Quantidade inválida. Use de 1 a 99.');
-        return {id: uid(), productId: p.id, name: p.name, icon: p.icon, price: p.price, qty: it.qty, note: str(it.note, 250), status: p.kitchen === false ? 'pronto' : 'pendente', ...(p.kitchen === false ? {direct: true} : {}), createdAt: now, stageAt: now};
+        return {id: uid(), productId: p.id, name: p.name, icon: p.icon, price: p.price, qty: it.qty, note: str(it.note, 250), by: actor, status: p.kitchen === false ? 'pronto' : 'pendente', ...(p.kitchen === false ? {direct: true} : {}), createdAt: now, stageAt: now};
       });
       c.lines.push(...lines); details = label(c) + ': ' + lines.map(l => l.qty + '× ' + l.name).join(', '); break;
     }
@@ -186,7 +194,8 @@ export function apply(s, a, role = 'owner', actor = 'Demonstração') {
       const c = getCheck(), l = need(c.lines.find(l => l.id === a.line), 'Item não encontrado.');
       if (l.status === a.status) return s;
       if (!canStage(role, l.status, a.status)) fail('Este item já mudou de etapa. Confira a tela.');
-      l.status = a.status; l.stageAt = now; details = label(c) + ': ' + l.name + ', ' + stageName[l.status].toLowerCase(); break;
+      l.status = a.status; l.stageAt = now; if (a.status === 'pronto') l.readyAt ??= now; else if (a.status !== 'entregue') delete l.readyAt;
+      details = label(c) + ': ' + l.name + ', ' + stageName[l.status].toLowerCase(); break;
     }
     case 'deliver': {
       const c = getCheck(), ready = c.lines.filter(l => l.status === 'pronto');

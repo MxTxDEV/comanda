@@ -1,14 +1,16 @@
-import {newShop, upgrade, apply, due, total, openChecks, openShift, cashExpected, guestView, shopView, report, period, methods, can, tableName, waMessage, nextStage, previousStage, uid, liveLines} from './core.mjs';
+import {newShop, upgrade, apply, due, total, openChecks, guestView, shopView, report, period, methods, can, tableName, waMessage, nextStage, previousStage, uid, liveLines} from './core.mjs';
 import {$, e, brl, stages, roleNames, store, icon, btn, field, moneyField, phoneField, choose, check, parseMoney, morph, flash, openModal, closeModal, modal, logo, digits, plural} from './ui.mjs';
 import * as views from './views.mjs';
 import {startGuest} from './guest.mjs';
+import {insights} from './bi.mjs';
+import {draw} from './charts.mjs';
 
 const root = $('#app');
-let live = false, data = null, report_ = null, wa = null, drafts = new Map(), known = null;
-const ui = {view: 'salao', check: null, pane: 'conta', category: 'Todos', query: '', stage: 'pendente', period: '7', settingsTab: '', sound: store.get('comanda-som') !== 'nao'};
+let live = false, data = null, report_ = null, reportOld = true, reportBusy = false, wa = null, drafts = new Map(), known = null;
+const ui = {view: 'salao', check: null, pane: 'conta', category: 'Todos', query: '', stage: 'pendente', period: '7', metric: 'received', settingsTab: '', sound: store.get('comanda-som') !== 'nao'};
 
 /* ---------- Demonstração: tudo fica neste navegador ---------- */
-const demoKey = 'idcomanda-v2'; let demo;
+const demoKey = 'ideats-v3'; let demo;
 function demoLoad() {
   try { const x = JSON.parse(store.get(demoKey)); if (x?.shops?.length) { x.shops.forEach(upgrade); return x; } } catch {}
   const s = newShop('Espetaria do Bairro', true);
@@ -39,13 +41,13 @@ function refresh() {
   if (refreshing) { again = true; return refreshing; }
   return refreshing = (async () => { do { again = false; try { data = live ? await api('state') : demoState(); } catch (err) { if (err.status !== 401) throw err; signedOut(); } } while (again); })().finally(() => { refreshing = null; }).then(() => { listenKitchen(); render(); connectStream(); });
 }
-function signedOut() { data = null; ui.view = 'salao'; ui.check = null; drafts.clear(); known = null; report_ = null; wa = null; stream?.close(); stream = null; streamShop = null; if (modal.open) closeModal(); }
+function signedOut() { data = null; ui.view = 'salao'; ui.check = null; drafts.clear(); known = null; report_ = reportFor = null; wa = null; stream?.close(); stream = null; streamShop = null; if (modal.open) closeModal(); }
 /** Executa uma operação. Lança erro com texto pronto; quem chama decide onde mostrar. */
 async function act(a) {
   let result;
   if (live) result = await api('action', {...a, op: uid()});
   else { const copy = {...a}, s = demoShop(); apply(s, copy); demoSave(); result = {check: copy.check}; }
-  report_ = null;
+  reportOld = true;
   try { await refresh(); } catch { flash('Salvo. A tela atualiza quando a conexão voltar.'); }
   return result;
 }
@@ -57,7 +59,7 @@ function connectStream() {
   if (!id) return;
   stream = new EventSource('/api/events');
   const soon = () => { clearTimeout(soon.t); soon.t = setTimeout(() => refresh().catch(() => {}), 120); };
-  stream.addEventListener('mudou', () => { report_ = null; soon(); }); stream.addEventListener('encerrada', soon);
+  stream.addEventListener('mudou', () => { reportOld = true; soon(); }); stream.addEventListener('encerrada', soon);
 }
 
 /* ---------- Som da cozinha ---------- */
@@ -84,7 +86,7 @@ const currentCheck = () => data.shop?.checks.find(c => c.id === ui.check);
 const draft = () => drafts.get(ui.check) || [];
 function context() {
   const r = data.shop ? role() : 'super';
-  return {...ui, data, shop: data.shop, me: data.me, role: r, live, whatsapp: data.whatsapp, wa, report: report_, draft: draft(), can: type => can(r, type)};
+  return {...ui, data, shop: data.shop, me: data.me, role: r, live, whatsapp: data.whatsapp, wa, report: report_, reportBusy, draft: draft(), can: type => can(r, type)};
 }
 function render() {
   if (!data) { if (!$('.entrada', root)) morph(root, views.login()); return; }
@@ -94,18 +96,57 @@ function render() {
   const attention = s ? openChecks(s).flatMap(c => c.lines).filter(l => l.status === (role() === 'kitchen' ? 'pendente' : 'pronto')).length : 0;
   const badge = k => attention && ((k === 'salao' && role() !== 'kitchen') || (k === 'cozinha' && role() === 'kitchen')) ? '<em>' + attention + '</em>' : '';
   const links = nav().map(k => '<button type="button" data-act="nav" data-id="' + k + '"' + (ui.view === k ? ' aria-current="page"' : '') + '>' + icon(k) + '<span>' + navNames[k] + '</span>' + badge(k) + '</button>').join('');
-  morph(root, '<div class="casca"><aside class="lado">' + logo + '<nav aria-label="Principal">' + links + '</nav><div class="quem"><b>' + e(s?.name || 'ID System') + '</b><small>' + e(data.me.name) + '</small></div></aside><main class="tela" data-key="tela-' + ui.view + (c ? c.id : '') + '">'
+  morph(root, '<div class="casca"><aside class="lado">' + logo + '<nav aria-label="Principal">' + links + '</nav><div class="quem"><b>' + e(s?.name || 'ID System') + '</b><small>' + e(data.me.name) + '</small></div></aside><main class="tela' + (ui.view === 'relatorios' ? ' bi' : '') + '" data-key="tela-' + ui.view + (c ? c.id : '') + '">'
     + (data.me.support ? '<div class="faixa"><span>Você está em ' + e(s.name) + ' como suporte.</span>' + btn('Sair do suporte', 'shopExit', {cls: 'leve'}) + '</div>' : !live && demo.root ? '<div class="faixa"><span>Painel de quem administra todas as lojas.</span>' + btn('Voltar para a loja', 'demoShop', {cls: 'leve'}) + '</div>' : !live ? '<div class="faixa demo"><span>Demonstração com dados fictícios, salvos só neste navegador.</span></div>' : '')
     + (c ? views.comanda(ctx, c) : views[ui.view](ctx)) + '</main><nav class="rodape" aria-label="Principal">' + links + '</nav></div>');
-  if (ui.view === 'relatorios' && !report_) loadReport();
+  if (ui.view === 'relatorios') { drawCharts(); keepReport(); }
   if (ui.view === 'ajustes' && live && data.whatsapp && role() === 'owner' && s && !wa) loadWa();
 }
 const go = changes => { Object.assign(ui, changes); render(); scrollTo(0, 0); };
+/** Busca o relatório quando falta, quando o período mudou ou quando entrou venda nova (no máximo a cada 3 segundos). */
+let reportFor = null, reportAt = 0, reportTimer = null;
+function keepReport() {
+  if (reportFor === ui.period) return;
+  if (report_?.kind !== ui.period) return loadReport();
+  if (reportOld && !reportTimer) reportTimer = setTimeout(() => { reportTimer = null; if (ui.view === 'relatorios' && data?.shop) loadReport(); }, Math.max(0, reportAt + 3000 - Date.now()));
+}
 async function loadReport() {
-  const kind = ui.period;
-  try { const r = live ? await api('report?periodo=' + kind) : report(demoShop().checks, ...period(kind)); if (kind === ui.period) { report_ = r; render(); } } catch (err) { flash(err.message); }
+  const kind = reportFor = ui.period; reportOld = false; reportBusy = !!report_ && report_.kind !== kind; if (reportBusy) $('.bi-corpo')?.classList.add('somando');
+  try {
+    const r = live ? await api('report?periodo=' + kind) : insights(demoShop(), demoShop().checks, kind);
+    if (reportFor !== kind) return;
+    report_ = r; reportFor = null;
+  } catch (err) { if (reportFor !== kind) return; flash(err.message); setTimeout(() => { if (reportFor === kind) { reportFor = null; if (data) render(); } }, 10000); }
+  reportBusy = false; reportAt = Date.now(); if (data) render();
 }
 async function loadWa() { try { wa = await api('whatsapp'); } catch (err) { wa = {state: 'erro', error: err.message}; } render(); }
+
+/** Desenha os gráficos na largura de cada quadro. Só anima quando a pessoa troca o período ou a medida. */
+function drawCharts() {
+  if (!report_) return;
+  const order = views.orderOf(data.shop);
+  for (const box of root.querySelectorAll('[data-chart]')) {
+    const width = Math.floor(box.clientWidth); if (!width) continue;
+    const name = box.dataset.chart, look = report_.kind + (name === 'flow' ? ui.metric : ''), key = look + width + JSON.stringify([report_.kpis, report_.days.at(-1), report_.slots.length]);
+    if (box.drawn === key) continue;
+    box.classList.toggle('entra', box.look !== look); box.drawn = key; box.look = look;
+    box.innerHTML = draw[name](report_, width, {metric: ui.metric, order});
+  }
+}
+let resizing; addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => { if (ui.view === 'relatorios' && data?.shop) drawCharts(); }, 150); });
+
+/* ---------- Dica dos gráficos ---------- */
+const hint = document.createElement('div'); hint.id = 'dica'; hint.hidden = true; document.body.append(hint);
+let hinted = null;
+function showHint(el, x, y) {
+  if (hinted !== el) { hinted?.classList.remove('ativo'); hinted = el; el?.classList.add('ativo'); }
+  hint.hidden = !el; if (!el) return;
+  const [first, ...rest] = el.dataset.tip.split('\n'); hint.replaceChildren(Object.assign(document.createElement('b'), {textContent: first}), ...rest.map(t => Object.assign(document.createElement('span'), {textContent: t})));
+  const {width, height} = hint.getBoundingClientRect(); hint.style.left = Math.max(8, Math.min(innerWidth - width - 8, x - width / 2)) + 'px'; hint.style.top = (y - height - 16 < 8 ? y + 22 : y - height - 16) + 'px';
+}
+for (const type of ['pointermove', 'pointerdown']) document.addEventListener(type, ev => { const el = ev.target.closest?.('[data-tip]'); if (el || hinted) showHint(el, ev.clientX, ev.clientY); });
+document.addEventListener('focusin', ev => { const el = ev.target.closest?.('[data-tip]'); if (el?.matches(':focus-visible')) { const b = el.getBoundingClientRect(); showHint(el, b.left + b.width / 2, b.top + Math.min(20, b.height / 2)); } else if (hinted && !el) showHint(null); });
+addEventListener('scroll', () => { if (hinted) showHint(null); }, {passive: true, capture: true});
 
 /* ---------- Pedido em montagem ---------- */
 function changeDraft(product, delta) {
@@ -138,7 +179,7 @@ const actions = {
   dismiss: closeModal, back: () => go({check: null, query: '', category: 'Todos'}),
   check: id => go({view: 'salao', check: id, pane: 'conta', query: '', category: 'Todos'}),
   pane: id => { ui.pane = id; render(); scrollTo(0, 0); }, category: id => { ui.category = id; render(); }, kitchenTab: id => { ui.stage = id; render(); }, settingsTab: id => { ui.settingsTab = id; wa = null; render(); },
-  period: id => { ui.period = id; report_ = null; render(); },
+  period: id => { if (id === ui.period) return; ui.period = id; render(); }, metric: id => { ui.metric = id; render(); },
   more: id => changeDraft(id, 1), less: id => changeDraft(id, -1),
   theme: () => { const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = next; store.set('comanda-theme', next); },
   sound: () => { ui.sound = !ui.sound; store.set('comanda-som', ui.sound ? 'sim' : 'nao'); if (ui.sound) beep(); render(); },
@@ -219,7 +260,7 @@ const actions = {
   shopToggle: id => { const s = data.shops.find(s => s.id === id); if (!s.active) return platform({type: 'toggle', shop: id}); openModal({title: 'Suspender ' + s.name, submit: 'Suspender', cancel: 'Voltar', danger: true, body: '<p>A equipe sai do sistema na hora e os links dos clientes param de abrir.</p>', onSubmit: () => platform({type: 'toggle', shop: id})}); },
   super: () => { demo.root = true; demo.selected = null; demoSave(); go({view: 'lojas', check: null}); return refresh(); },
   demoShop: () => { demo.root = false; demo.selected = (demo.shops.find(s => s.active) || demo.shops[0]).id; demoSave(); ui.view = 'salao'; return refresh(); },
-  reset: () => openModal({title: 'Reiniciar demonstração', submit: 'Reiniciar', cancel: 'Voltar', danger: true, body: '<p>Os dados fictícios deste navegador voltam ao começo.</p>', onSubmit: async () => { store.del(demoKey); demo = demoLoad(); demoSave(); drafts.clear(); Object.assign(ui, {view: 'salao', check: null}); await refresh(); }})
+  reset: () => openModal({title: 'Reiniciar demonstração', submit: 'Reiniciar', cancel: 'Voltar', danger: true, body: '<p>Os dados fictícios deste navegador voltam ao começo.</p>', onSubmit: async () => { store.del(demoKey); demo = demoLoad(); demoSave(); drafts.clear(); reportOld = true; Object.assign(ui, {view: 'salao', check: null}); await refresh(); }})
 };
 async function platform(a) {
   if (live) await api('platform', a);
@@ -230,7 +271,7 @@ async function platform(a) {
     demo.audit.unshift({action: {create: 'empresa_criada', enter: 'entrada_suporte', exit: 'saida_suporte'}[a.type] || a.type, shop: demo.shops.find(s => s.id === a.shop)?.name || a.shop, at: new Date().toISOString()}); demoSave();
   }
   if (a.type === 'enter') Object.assign(ui, {view: 'salao', check: null}); if (a.type === 'exit') Object.assign(ui, {view: 'lojas', check: null});
-  wa = null; report_ = null; await refresh();
+  wa = null; report_ = reportFor = null; await refresh();
 }
 
 /* ---------- Eventos ---------- */

@@ -1,6 +1,7 @@
 // Telas do sistema. Cada função recebe `ctx` (dados + estado da tela) e devolve HTML.
-import {total, paid, due, liveLines, methods, nextStage, canStage, can, tableName, openChecks, formatPhone, dayOf, today} from './core.mjs';
+import {total, paid, due, liveLines, methods, nextStage, canStage, can, tableName, openChecks, formatPhone} from './core.mjs';
 import {e, brl, dateTime, time, ago, minutes, plural, stages, roleNames, icon, btn, empty, piece, skewer, logo, field, check} from './ui.mjs';
+import {palette, metrics, spark, categoryParts, dayLabel} from './charts.mjs';
 
 const money = (n, cls = '') => '<span class="valor ' + cls + '">' + brl(n) + '</span>';
 const head = (title, side = '', back = '') => '<header class="topo">' + back + '<h1>' + e(title) + '</h1><div class="acoes">' + side + '</div></header>';
@@ -100,15 +101,48 @@ export function cardapio(ctx) {
 }
 
 /* ---------- Relatórios ---------- */
-export const periods = [['hoje', 'Hoje'], ['7', '7 dias'], ['mes', 'Este mês'], ['30', '30 dias']];
-const weekday = new Intl.DateTimeFormat('pt-BR', {weekday: 'short', timeZone: 'UTC'});
+export const periods = [['hoje', 'Hoje'], ['7', '7 dias'], ['mes', 'Este mês'], ['30', '30 dias'], ['90', '90 dias']];
+const compared = {hoje: 'mesmo dia da semana passada, até esta hora', mes: 'mês passado, até o mesmo dia', 7: '7 dias anteriores', 30: '30 dias de cinco semanas antes, nos mesmos dias da semana', 90: '90 dias anteriores, nos mesmos dias da semana'};
+/** Variação contra o período anterior. `good` diz se subir é bom (1), ruim (-1) ou neutro (0). */
+function delta([now, old], good = 1) {
+  if (!old) return '<small>sem comparação</small>';
+  const pct = Math.round((now / old - 1) * 100); if (!pct) return '<small>igual</small>';
+  return '<small class="var ' + (!good ? '' : (pct > 0) === (good > 0) ? 'boa' : 'ruim') + '">' + (pct > 0 ? '▲ ' : '▼ ') + Math.abs(pct) + '%</small>';
+}
+const plot = (name, cls = '') => '<div class="grafico ' + cls + '" data-chart="' + name + '"></div>';
+const panel = (title, sub, body, cls = '', side = '') => '<section class="painel ' + cls + '"><header><div><h2>' + e(title) + '</h2>' + (sub ? '<p>' + e(sub) + '</p>' : '') + '</div>' + side + '</header>' + body + '</section>';
+const legend = parts => '<ul class="legenda">' + parts.map(p => '<li><i style="background:' + p.color + '"></i><span>' + e(p.name) + '</span><b>' + p.share + '%</b></li>').join('') + '</ul>';
+const shares = parts => { const sum = parts.reduce((n, p) => n + p.value, 0); return parts.map(p => ({...p, share: sum ? Math.round(p.value / sum * 100) : 0})); };
+const bars = (list, value, label, sub) => { const max = Math.max(...list.map(value)); return '<ol class="ranking">' + list.map(x => '<li data-key="' + e(x.name) + '"><div><b>' + (x.icon ? '<span aria-hidden="true">' + e(x.icon) + '</span> ' : '') + e(x.name) + '</b><span>' + e(label(x)) + '</span></div><i style="width:' + Math.max(1, value(x) / max * 100) + '%"></i>' + (sub ? '<small>' + e(sub(x)) + '</small>' : '') + '</li>').join('') + '</ol>'; };
+const none = text => '<p class="fraco">' + e(text) + '</p>';
+export const orderOf = shop => [...new Set(shop.products.map(p => p.category))];
+
 export function relatorios(ctx) {
   const r = ctx.report, top = head('Relatórios') + tabs(periods, ctx.period, 'period');
   if (!r) return top + '<p class="fraco">Somando…</p>';
-  const max = Math.max(1, ...r.days.map(d => d.value)), best = r.items[0]?.qty || 1, few = r.days.length <= 7;
-  const chart = r.days.length < 2 ? '' : '<section><h2>Recebido por dia</h2><div class="barras' + (few ? '' : ' muitas') + '">' + r.days.map(d => { const [, m, day] = d.day.split('-'), name = few ? weekday.format(new Date(d.day + 'T12:00:00Z')).replace('.', '') : day; return '<div title="' + day + '/' + m + ': ' + brl(d.value) + '">' + (few ? '<span>' + (d.value ? brl(d.value).replace(/,\d\d$/, '') : '') + '</span>' : '') + '<i style="height:' + (d.value ? Math.max(3, d.value / max * 100) : 0) + '%"></i><small>' + (d.day === today() && few ? 'hoje' : name) + '</small></div>'; }).join('') + '</div></section>';
-  return top + figures([['Recebido', brl(r.received)], ['Comandas fechadas', r.closed], ['Ticket médio', brl(r.ticket)]]) + chart
-    + '<div class="dupla"><section><h2>Mais vendidos</h2>' + (r.items.length ? '<ol class="ranking">' + r.items.slice(0, 12).map(i => '<li><div><b>' + e(i.name) + '</b><span>' + i.qty + ' un.</span></div><i style="width:' + i.qty / best * 100 + '%"></i></li>').join('') + '</ol>' : '<p class="fraco">Nenhuma comanda fechada no período.</p>') + '</section><section><h2>Formas de pagamento</h2><div class="lista">' + methods.map(m => '<div class="linha"><div><b>' + m + '</b><small>' + (r.received ? Math.round(r.byMethod[m] / r.received * 100) : 0) + '% do recebido</small></div>' + money(r.byMethod[m]) + '</div>').join('') + '</div><p class="fraco">Valores lançados pela equipe. Confira Pix e cartão no banco e na maquininha.</p></section></div>';
+  const k = r.kpis, order = orderOf(ctx.shop), sold = r.products.reduce((n, p) => n + p.value, 0), stay = m => m >= 60 ? Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0') : m + ' min';
+  const kpi = (name, value, d) => '<div><dt>' + name + '</dt><dd>' + value + '</dd>' + d + '</div>';
+  const summary = '<div class="placar"><div class="principal-kpi"><span>Recebido</span><strong>' + brl(k.received[0]) + '</strong>' + delta(k.received) + spark(r.slots.map(s => s.received), 260, 46) + '</div><dl>'
+    + kpi('Comandas', k.closed[0], delta(k.closed)) + kpi('Ticket médio', brl(k.ticket[0]), delta(k.ticket)) + kpi('Itens vendidos', k.items[0].toLocaleString('pt-BR'), delta(k.items)) + kpi('Tempo na mesa', k.closed[0] ? stay(k.stay[0]) : '0 min', delta(k.stay, 0)) + kpi('Cancelado', brl(k.cancelled[0]), delta(k.cancelled, -1)) + '</dl></div>'
+    + '<p class="comparado">Comparado com: ' + compared[r.kind] + '.</p>' + (r.highlights.length ? '<ul class="destaques">' + r.highlights.map(x => '<li>' + e(x) + '</li>').join('') + '</ul>' : '');
+  if (!r.received && !r.closed && !k.received[1]) return top + summary + empty('Nenhum movimento neste período. Escolha outro ou feche a primeira comanda.');
+  const pay = shares(Object.entries(r.byMethod).map(([name, value], i) => ({name, value, color: palette[i]}))), cats = shares(categoryParts(r, order));
+  const table = '<details class="painel tabela"><summary>Ver tudo em tabela</summary><div class="rolagem"><table><thead><tr><th>' + (r.hourly ? 'Hora' : 'Dia') + '</th><th>Recebido</th><th>Anterior</th><th>Comandas</th><th>Ticket médio</th></tr></thead><tbody>' + r.slots.map(s => '<tr><td>' + (r.hourly ? s.label : dayLabel(s.key)) + '</td><td>' + brl(s.received) + '</td><td>' + brl(s.prev) + '</td><td>' + s.closed + '</td><td>' + brl(s.closed ? Math.round(s.sold / s.closed) : 0) + '</td></tr>').join('') + '</tbody></table><table><thead><tr><th>Produto</th><th>Quantidade</th><th>Vendido</th></tr></thead><tbody>' + r.products.map(p => '<tr><td>' + e(p.name) + '</td><td>' + p.qty + '</td><td>' + brl(p.value) + '</td></tr>').join('') + '</tbody></table></div></details>';
+  return top + '<div class="bi-corpo' + (ctx.reportBusy ? ' somando' : '') + '">' + summary + '<div class="malha">'
+    + panel(r.hourly ? 'Movimento por hora' : 'Movimento por dia', '', plot('flow') + '<ul class="legenda deitada"><li><i class="traco"></i><span>Este período</span></li><li><i class="traco antes"></i><span>Período anterior</span></li></ul>', 'c8', '<div class="troca" role="group" aria-label="O que mostrar">' + Object.entries(metrics).map(([id, m]) => '<button type="button" data-act="metric" data-id="' + id + '" aria-pressed="' + (ctx.metric === id) + '">' + m.name + '</button>').join('') + '</div>')
+    + panel('Formas de pagamento', 'Lançadas pela equipe', r.received ? '<div class="rosca">' + plot('methods') + legend(pay) + '</div>' : none('Nada recebido no período.'), 'c4 par-a')
+    + panel('Candle do ticket', 'Corpo: do ticket médio do dia anterior ao do dia. Pavio: da menor à maior conta', r.candles.length ? plot('candles') + '<ul class="legenda deitada"><li><i class="alta"></i><span>Ticket subiu</span></li><li><i class="baixa"></i><span>Ticket caiu</span></li></ul>' : none('Aparece quando houver comandas fechadas.'), 'c7')
+    + panel('Bolhas do cardápio', 'Quanto maior a bolha, mais dinheiro o produto trouxe', r.products.length ? plot('bubbles') : none('Nenhum produto vendido no período.'), 'c5')
+    + panel('Mapa de calor', (r.hourly ? 'Últimas quatro semanas. ' : '') + 'Quando os pedidos entram, em média por dia. Mais aceso, mais venda', r.heat.some(d => d.some(Boolean)) ? plot('heat') : none('Aparece quando houver comandas fechadas.'), 'c7')
+    + panel('Categorias', '', cats.length ? '<div class="rosca">' + plot('categories') + legend(cats) + '</div>' : none('Nada vendido no período.'), 'c5 par-a')
+    + panel('Mais vendidos', '', r.products.length ? bars(r.products.slice(0, 8), p => p.value, p => brl(p.value), p => p.qty + ' un., ' + Math.round(p.value / sold * 100) + '% das vendas') : none('Nenhum produto vendido no período.'), 'c4')
+    + '<div class="pilha c4">'
+    + panel('Vendas por atendente', '', r.team.length ? bars(r.team.slice(0, 8), t => t.value, t => brl(t.value), t => plural(t.qty, 'item lançado', 'itens lançados')) : none('Começa a contar com os próximos pedidos lançados.'))
+    + panel('Por que cancelam', '', r.reasons.length ? bars(r.reasons.slice(0, 6), x => x.value, x => brl(x.value), x => plural(x.qty, 'item', 'itens')) : none('Nenhum item cancelado no período.'))
+    + '</div>'
+    + panel('Tempo de cozinha', 'Do pedido até ficar pronto', r.kitchen.length ? bars(r.kitchen.slice(0, 8), x => x.minutes, x => String(x.minutes).replace('.', ',') + ' min', x => plural(x.n, 'pedido', 'pedidos')) : none('Começa a contar com os próximos itens marcados como prontos.'), 'c4 tempo')
+    + panel('Mesas que mais vendem', '', r.tables.length ? bars(r.tables.slice(0, 6), t => t.value, t => brl(t.value), t => plural(t.closed, 'comanda', 'comandas') + ', ' + stay(t.stay) + ' em média') : none('Aparece quando houver comandas fechadas.'), 'largas')
+    + table + '</div></div>';
 }
 
 /* ---------- Ajustes ---------- */

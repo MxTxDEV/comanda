@@ -5,6 +5,7 @@ import {gzipSync} from 'node:zlib';
 import {readdirSync, readFileSync} from 'node:fs';
 import {extname, join} from 'node:path';
 import {newShop, apply, guestView, shopView, report, period, can, uid, Aviso} from './public/core.mjs';
+import {insights, previous} from './public/bi.mjs';
 import {query, one, tx, init, end, getShop, insertShop, saveShop, syncLink, checksSince, previousOp, recordOp, cleanup} from './lib/db.mjs';
 import * as live from './lib/live.mjs';
 import * as wa from './lib/whatsapp.mjs';
@@ -90,6 +91,16 @@ async function weekOf(s) {
   weeks.set(s.id, {key, value});
   return value;
 }
+const reports = new Map();
+/** Relatório completo. Vale por um minuto enquanto nada mudar na loja, para vários aparelhos não refazerem a mesma conta. */
+async function reportOf(s, kind) {
+  const id = s.id + kind, key = s.version + ' ' + Math.floor(Date.now() / 60000), hit = reports.get(id);
+  if (hit?.key === key) return hit.value;
+  const since = [previous(kind)[0], period('30')[0]].sort()[0], value = insights(s, await checksSince(s, since), kind);
+  if (reports.size > 200) reports.clear();
+  reports.set(id, {key, value});
+  return value;
+}
 async function state(u) {
   const id = shopOf(u), me = {id: u.id, name: u.name, email: u.email, role: u.role, support: u.support};
   if (!id) return {me,
@@ -161,8 +172,8 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/events' && shopId) return live.joinStaff(shopId, res, async () => { const x = await findSession(u.token); return !!x && shopOf(x) === shopId; });
       if (p === '/api/report') {
         if (!['owner', 'cashier'].includes(role)) return reply(res, 403, {error: 'Sem permissão.'});
-        const [from, to] = period(target.searchParams.get('periodo'));
-        return reply(res, 200, report(await checksSince(await ownShop(), from), from, to));
+        const kind = target.searchParams.get('periodo');
+        return reply(res, 200, await reportOf(await ownShop(), ['hoje', '7', 'mes', '30', '90'].includes(kind) ? kind : '7'));
       }
       if (p === '/api/whatsapp') { if (role !== 'owner') return reply(res, 403, {error: 'Sem permissão.'}); await ownShop(); return reply(res, 200, await wa.connection(shopId)); }
       return reply(res, 404, {error: 'Não encontrado.'});

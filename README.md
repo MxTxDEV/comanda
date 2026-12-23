@@ -50,6 +50,7 @@ Mantenha o volume antigo montado em `/data` no primeiro deploy. Se o PostgreSQL 
 - **Perfis**: garçom abre, lança e entrega; cozinha controla o preparo; caixa recebe e fecha; administrador faz tudo, inclusive cancelar item e pagamento, sempre com motivo.
 - **Super Admin**: cria e suspende estabelecimentos, entra como suporte e cadastra outros Super Admins.
 - **Caixa**: pagamentos parciais, divisão da conta, troco, suprimento, sangria e conferência no fechamento.
+- **Relatórios (BI)**: movimento comparado com o período anterior, candle do ticket, bolhas do cardápio, mapa de calor, pagamentos, categorias, atendentes, tempo de cozinha, mesas e cancelamentos. Atendente e tempo de cozinha contam a partir desta versão.
 - **Preço**: fica congelado no lançamento. Mudar o cardápio não altera contas abertas.
 - O sistema não processa Pix ou cartão, não emite nota fiscal e não faz estorno bancário.
 
@@ -57,7 +58,7 @@ Mantenha o volume antigo montado em `/data` no primeiro deploy. Se o PostgreSQL 
 
 - `public/core.mjs`: regras do negócio, iguais no servidor e na demonstração.
 - `server.mjs`: rotas, sessões e permissões. `lib/db.mjs`: tabelas e gravação. `lib/postgres.mjs`: conexão com o PostgreSQL. `lib/live.mjs`: avisos em tempo real. `lib/whatsapp.mjs`: Evolution API e fila de envio.
-- `public/views.mjs`, `public/app.mjs`, `public/ui.mjs`, `public/guest.mjs`: telas do sistema e do cliente.
+- `public/views.mjs`, `public/app.mjs`, `public/ui.mjs`, `public/guest.mjs`: telas do sistema e do cliente. `public/bi.mjs`: cálculos dos relatórios. `public/charts.mjs`: gráficos em SVG.
 
 `npm test` roda os testes. Os do servidor precisam de um PostgreSQL em `TEST_DATABASE_URL` (o usuário precisa poder criar bancos; cada teste cria e apaga o seu). Sem ela, são pulados.
 

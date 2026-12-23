@@ -1,9 +1,8 @@
 // Peças de interface usadas em todas as telas.
 import {ZONE, formatPhone} from './core.mjs';
+import {e, brl} from './format.mjs';
 export const $ = (sel, root = document) => root.querySelector(sel);
-export const e = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-const brlFormat = new Intl.NumberFormat('pt-BR', {style: 'currency', currency: 'BRL'});
-export const brl = n => brlFormat.format(n / 100);
+export {e, brl};
 const fmt = options => { const f = new Intl.DateTimeFormat('pt-BR', {timeZone: ZONE, ...options}); return v => f.format(new Date(v)); };
 export const dateTime = fmt({day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
 export const time = fmt({hour: '2-digit', minute: '2-digit'});
@@ -61,6 +60,7 @@ function patch(a, b) {
       for (const {name} of [...have.attributes]) if (!want.hasAttribute(name) && name !== 'open') have.removeAttribute(name);
       for (const {name, value} of [...want.attributes]) if (have.getAttribute(name) !== value) have.setAttribute(name, value);
       if (have.nodeName === 'INPUT' && have !== document.activeElement && have.value !== want.value) have.value = want.value;
+      if (have.dataset?.chart) continue; // o desenho é feito à parte, em app.mjs
       if (have.nodeName !== 'TEXTAREA' || have !== document.activeElement) patch(have, want);
     } else a.insertBefore(want, cursor);
   }
