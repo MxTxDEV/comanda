@@ -1,6 +1,6 @@
 {
-  "name": "ID Comanda",
-  "short_name": "Comanda",
+  "name": "ID Eats",
+  "short_name": "ID Eats",
   "lang": "pt-BR",
   "start_url": "/",
   "display": "standalone",

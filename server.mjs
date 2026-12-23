@@ -297,5 +297,5 @@ const server = http.createServer(async (req, res) => {
 await cleanup();
 setInterval(() => { cleanup().catch(e => console.error('Limpeza:', e.message)); for (const [k, v] of attempts) if (v.until < Date.now()) attempts.delete(k); }, 3600000).unref();
 wa.start();
-server.listen(Number(process.env.PORT || 3000), '0.0.0.0', () => console.log('ID Comanda iniciado'));
+server.listen(Number(process.env.PORT || 3000), '0.0.0.0', () => console.log('ID Eats iniciado'));
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { live.closeAll(); server.close(() => { end(); process.exit(0); }); setTimeout(() => process.exit(0), 5000).unref(); });

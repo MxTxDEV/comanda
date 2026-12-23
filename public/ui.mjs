@@ -24,7 +24,7 @@ const paths = {
   zap: 'M4 20l1.300-4A8 8 0 1 1 8.500 19zM9 9c0 3.500 2.500 6 6 6l.8-1.800-2-1-1 .9a4 4 0 0 1-1.900-1.900l.9-1-1-2z'
 };
 export const icon = k => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="' + paths[k] + '"/></svg>';
-export const logo = '<span class="logo"><svg viewBox="0 0 192 192" aria-hidden="true"><rect width="192" height="192" rx="42" fill="#c8401a"/><path d="M131 58a52 52 0 1 0 0 76" fill="none" stroke="#fff" stroke-width="15" stroke-linecap="round"/><path d="m88 96 14 14 28-31" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/></svg>ID Comanda</span>';
+export const logo = '<span class="logo"><svg viewBox="0 0 192 192" aria-hidden="true"><rect width="192" height="192" rx="42" fill="#c8401a"/><path d="M64 50v92M64 50h64M64 96h38M64 142h64" fill="none" stroke="#fff" stroke-width="17" stroke-linecap="round" stroke-linejoin="round"/><circle cx="128" cy="96" r="11" fill="#f2b01e"/></svg>ID Eats</span>';
 
 /** Botão. `act` é o nome da ação em app.mjs; `id` vai junto. */
 export const btn = (label, act, {id = '', cls = '', ic = '', aria = '', off = false} = {}) => '<button type="button" class="btn ' + cls + '" data-act="' + e(act) + '" data-id="' + e(id) + '"' + (aria ? ' aria-label="' + e(aria) + '" title="' + e(aria) + '"' : '') + (off ? ' disabled' : '') + '>' + (ic ? icon(ic) : '') + (label ? '<span>' + e(label) + '</span>' : '') + '</button>';

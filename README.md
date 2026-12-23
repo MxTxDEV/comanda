@@ -1,4 +1,4 @@
-# ID Comanda
+# ID Eats
 
 Sistema de comandas para espetarias: salão, cozinha, caixa, cardápio, relatórios, equipe e painel do Super Admin. O cliente acompanha a própria conta pelo celular, com um link que chega no WhatsApp.
 
