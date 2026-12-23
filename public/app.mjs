@@ -18,7 +18,7 @@ function demoLoad() {
 const demoSave = () => store.set(demoKey, JSON.stringify(demo));
 const demoShop = () => demo.shops.find(s => s.id === demo.selected);
 function demoState() {
-  if (demo.root && !demo.selected) return {me: {name: 'ID System', role: 'super'}, shops: demo.shops.map(s => ({id: s.id, name: s.name, active: s.active, users: s.users.length})), platformAudit: demo.audit};
+  if (demo.root && !demo.selected) return {me: {name: 'ID System', role: 'super'}, shops: demo.shops.map(s => ({id: s.id, name: s.name, active: s.active, users: s.users.length})), admins: [{id: 'demo', name: 'ID System', email: 'admin@exemplo.com', active: true}], platformAudit: demo.audit};
   const s = demoShop(), shop = shopView(s, 'owner'); shop.week = report(s.checks, ...period('7'));
   return structuredClone({me: {name: demo.root ? 'ID System' : 'Proprietário', role: demo.root ? 'super' : 'owner', support: demo.root ? demo.selected : null}, shop, whatsapp: false});
 }
@@ -77,8 +77,8 @@ function beep() {
 
 /* ---------- Tela ---------- */
 const role = () => data.me.role === 'super' ? 'owner' : data.me.role;
-const navFor = {owner: ['salao', 'cozinha', 'caixa', 'cardapio', 'relatorios', 'ajustes'], attendant: ['salao', 'ajustes'], kitchen: ['cozinha', 'ajustes'], cashier: ['salao', 'caixa', 'relatorios', 'ajustes'], platform: ['lojas', 'historico', 'ajustes']};
-const navNames = {salao: 'Salão', cozinha: 'Cozinha', caixa: 'Caixa', cardapio: 'Cardápio', relatorios: 'Relatórios', ajustes: 'Ajustes', lojas: 'Lojas', historico: 'Histórico'};
+const navFor = {owner: ['salao', 'cozinha', 'caixa', 'cardapio', 'relatorios', 'ajustes'], attendant: ['salao', 'ajustes'], kitchen: ['cozinha', 'ajustes'], cashier: ['salao', 'caixa', 'relatorios', 'ajustes'], platform: ['lojas', 'admins', 'historico', 'ajustes']};
+const navNames = {salao: 'Salão', cozinha: 'Cozinha', caixa: 'Caixa', cardapio: 'Cardápio', relatorios: 'Relatórios', ajustes: 'Ajustes', lojas: 'Lojas', admins: 'Super Admins', historico: 'Histórico'};
 const nav = () => data.shop ? navFor[role()] : navFor.platform;
 const currentCheck = () => data.shop?.checks.find(c => c.id === ui.check);
 const draft = () => drafts.get(ui.check) || [];
@@ -212,6 +212,9 @@ const actions = {
   waOff: () => openModal({title: 'Desconectar WhatsApp', submit: 'Desconectar', cancel: 'Voltar', danger: true, body: '<p>Os links param de sair sozinhos até você conectar de novo.</p>', onSubmit: async () => { await api('whatsapp', {type: 'disconnect'}); wa = null; render(); }}),
   async logout() { await api('logout', {}); signedOut(); render(); },
   shopAdd: () => openModal({title: 'Novo estabelecimento', submit: 'Criar estabelecimento', body: field('Nome da loja', 'shop', {attrs: 'required maxlength="100"'}) + field('Nome do responsável', 'name', {attrs: 'required maxlength="100"'}) + field('E-mail do responsável', 'email', {type: 'email', attrs: 'required autocomplete="off" autocapitalize="none"'}) + (live ? field('Senha inicial', 'password', {type: 'password', attrs: 'required minlength="12" autocomplete="new-password"', hint: 'Mínimo de 12 caracteres'}) : ''), onSubmit: a => platform({type: 'create', ...a})}),
+  adminAdd: () => openModal({title: 'Novo Super Admin', submit: 'Criar Super Admin', body: '<p>Esta pessoa terá acesso a todos os estabelecimentos.</p>' + field('Nome', 'name', {attrs: 'required maxlength="100"'}) + field('E-mail', 'email', {type: 'email', attrs: 'required autocomplete="off" autocapitalize="none"'}) + field('Senha inicial', 'password', {type: 'password', attrs: 'required minlength="12" autocomplete="new-password"', hint: 'Mínimo de 12 caracteres'}), onSubmit: async a => { await api('admins', {type: 'create', ...a}); await refresh(); flash('Super Admin criado.'); }}),
+  adminToggle: id => { const u = data.admins.find(u => u.id === id), off = u.active; openModal({title: (off ? 'Desativar ' : 'Reativar ') + u.name, submit: off ? 'Desativar' : 'Reativar', cancel: 'Voltar', danger: off, body: '<p>' + (off ? 'O acesso é cortado na hora em todos os aparelhos. Você pode reativar depois.' : 'A pessoa volta a entrar com a mesma senha e a ver todas as lojas.') + '</p>', onSubmit: async () => { await api('admins', {type: 'toggle', id}); await refresh(); }}); },
+  adminPassword: id => openModal({title: 'Nova senha de ' + data.admins.find(u => u.id === id).name, submit: 'Trocar senha', body: field('Nova senha', 'password', {type: 'password', attrs: 'required minlength="12" autocomplete="new-password"', hint: 'Mínimo de 12 caracteres. A pessoa precisa entrar de novo.'}), onSubmit: async a => { await api('admins', {type: 'password', id, password: a.password}); flash('Senha trocada.'); }}),
   shopEnter: id => platform({type: 'enter', shop: id}), shopExit: () => platform({type: 'exit'}),
   shopToggle: id => { const s = data.shops.find(s => s.id === id); if (!s.active) return platform({type: 'toggle', shop: id}); openModal({title: 'Suspender ' + s.name, submit: 'Suspender', cancel: 'Voltar', danger: true, body: '<p>A equipe sai do sistema na hora e os links dos clientes param de abrir.</p>', onSubmit: () => platform({type: 'toggle', shop: id})}); },
   super: () => { demo.root = true; demo.selected = null; demoSave(); go({view: 'lojas', check: null}); return refresh(); },

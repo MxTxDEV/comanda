@@ -227,3 +227,24 @@ it('o mesmo pedido repetido ao mesmo tempo entra uma vez só, e a loja não fica
   await Promise.all(Array.from({length: 15}, () => act(one, {op, type: 'add', check, product: s.products[0].id, qty: 1})));
   assert.equal((await shop(one)).checks.find(c => c.id === check).lines.length, 1);
 });
+
+it('Super Admin: cria outro, desativa, troca senha, e loja nenhuma consegue isso', async () => {
+  const {call, login} = app, email = 'novo@example.test', admins = async c => (await call(c, 'state')).admins;
+  await call(one, 'admins', {type: 'create', name: 'Intruso', email: 'intruso@example.test', password: PASSWORD}, 403);
+  await call(one, 'team', {type: 'create', name: 'Intruso', email: 'intruso@example.test', password: PASSWORD, role: 'super'}, 400);
+  assert.equal((await call(one, 'state')).admins, undefined);
+  await call(root, 'admins', {type: 'create', name: 'Novo', email, password: 'curta'}, 400);
+  await call(root, 'admins', {type: 'create', name: 'Novo', email: 'um@example.test', password: PASSWORD}, 400);
+  await call(root, 'admins', {type: 'create', name: 'Novo', email, password: PASSWORD});
+  const second = await login(email), list = await admins(second), id = list.find(x => x.email === email).id, first = list.find(x => x.email === 'root@example.test').id;
+  assert.deepEqual(Object.keys(list[0]).sort(), ['active', 'email', 'id', 'name'], 'senha não vai para a tela');
+  await call(second, 'admins', {type: 'toggle', id}, 400);
+  await call(root, 'admins', {type: 'toggle', id: (await app.shop(one)).users[0].id}, 400);
+  await call(root, 'admins', {type: 'password', id, password: 'outra-senha-bem-grande'}); await call(second, 'state', undefined, 401);
+  await call(second, 'login', {email, password: 'outra-senha-bem-grande'});
+  const tries = await Promise.all([[root, id], [second, first]].map(([c, id]) => fetch(app.base + '/api/admins', {method: 'POST', headers: {Origin: app.base, 'Content-Type': 'application/json', Cookie: c.cookie}, body: JSON.stringify({type: 'toggle', id})}).then(r => r.status)));
+  assert.equal(tries.filter(x => x === 200).length, 1, 'os dois não podem se desativar juntos');
+  const left = tries[0] === 200 ? root : second, st = await call(left, 'state');
+  assert.equal(st.admins.filter(x => x.active).length, 1); assert(st.platformAudit.some(x => x.action === 'super_criado' && x.details === 'Novo'));
+  if (left === second) { await call(second, 'admins', {type: 'toggle', id: first}); root = await login('root@example.test'); }
+});

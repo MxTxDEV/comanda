@@ -41,8 +41,8 @@ const session = async req => { const raw = req.headers.cookie?.match(/(?:^|;\s*)
 const isRoot = u => u.role === 'super';
 const shopOf = u => isRoot(u) ? u.support : u.shop;
 const roleOf = u => isRoot(u) ? 'owner' : u.role;
-const actorOf = u => isRoot(u) ? 'ID System (suporte)' : u.name;
-const audit = (u, action, shop) => query('INSERT INTO comanda.platform_audit VALUES($1,$2,$3,$4,$5)', [uid(), u.id, action, shop || null, new Date().toISOString()]);
+const actorOf = u => isRoot(u) ? u.name + ' (suporte)' : u.name;
+const audit = (u, action, shop, details) => query('INSERT INTO comanda.platform_audit(id,actor,action,shop,at,details) VALUES($1,$2,$3,$4,$5,$6)', [uid(), u.id, action, shop || null, new Date().toISOString(), details || null]);
 const shopAudit = (s, u, type, details) => s.audit.unshift({id: uid(), at: new Date().toISOString(), actor: actorOf(u), type, details});
 
 /* ---------- Limite de tentativas de login ---------- */
@@ -94,7 +94,8 @@ async function state(u) {
   const id = shopOf(u), me = {id: u.id, name: u.name, email: u.email, role: u.role, support: u.support};
   if (!id) return {me,
     shops: await query("SELECT s.id, s.data->>'name' AS name, (s.data->>'active')::boolean AS active, (SELECT count(*) FROM comanda.users WHERE shop=s.id AND active) AS users FROM comanda.shops s ORDER BY lower(s.data->>'name')"),
-    platformAudit: await query("SELECT a.action,a.at,s.data->>'name' AS shop FROM comanda.platform_audit a LEFT JOIN comanda.shops s ON s.id=a.shop ORDER BY a.at DESC LIMIT 100")};
+    admins: await query("SELECT id,name,email,active FROM comanda.users WHERE role='super' ORDER BY active DESC, lower(name)"),
+    platformAudit: await query("SELECT a.action,a.at,a.details,u.name AS actor,s.data->>'name' AS shop FROM comanda.platform_audit a LEFT JOIN comanda.shops s ON s.id=a.shop LEFT JOIN comanda.users u ON u.id=a.actor ORDER BY a.at DESC LIMIT 100")};
   const s = await getShop(id), role = roleOf(u);
   if (!s || (!s.active && !isRoot(u))) throw new Aviso('Estabelecimento suspenso. Fale com o suporte.');
   if (role === 'owner') s.users = await query('SELECT id,name,email,role,active FROM comanda.users WHERE shop=$1 ORDER BY active DESC, lower(name)', [id]);
@@ -194,6 +195,28 @@ const server = http.createServer(async (req, res) => {
         live.publish(s.id, '*');
       } else if (a.type === 'enter') await tx(async () => { const s = await target(); if (!s.active) throw new Aviso('Ative a empresa antes de entrar.'); await enter(s.id); await audit(u, 'entrada_suporte', s.id); });
       else if (a.type === 'exit') await tx(() => enter(null));
+      else throw new Aviso('Operação inválida.');
+      return reply(res, 200, {ok: true});
+    }
+    if (p === '/api/admins') {
+      if (!isRoot(u)) return reply(res, 403, {error: 'Sem permissão.'});
+      const change = fn => tx(async () => {
+        // Um por vez, conferindo quem pede: dois Super Admins não conseguem desativar um ao outro ao mesmo tempo.
+        await query('SELECT pg_advisory_xact_lock(727002)');
+        if (!await one("SELECT 1 FROM comanda.users WHERE id=$1 AND role='super' AND active", [u.id])) throw new Aviso('Seu acesso foi desativado.');
+        await fn();
+      });
+      const other = async () => { const m = await one("SELECT * FROM comanda.users WHERE id=$1 AND role='super'", [String(a.id)]); if (!m) throw new Aviso('Super Admin não encontrado.'); return m; };
+      if (a.type === 'create') { const save = await newUser(a, 'super'); await change(async () => { await save(null); await audit(u, 'super_criado', null, String(a.name).trim().slice(0, 100)); }); }
+      else if (a.type === 'toggle') await change(async () => {
+        const m = await other(); if (m.id === u.id) throw new Aviso('Você não pode desativar o próprio acesso.');
+        await query('UPDATE comanda.users SET active=$1 WHERE id=$2', [!m.active, m.id]); await query('DELETE FROM comanda.sessions WHERE user_id=$1', [m.id]);
+        await audit(u, m.active ? 'super_desativado' : 'super_ativado', null, m.name);
+      });
+      else if (a.type === 'password') { const password = await makePassword(goodPassword(a.password)); await change(async () => {
+        const m = await other(); if (m.id === u.id) throw new Aviso('Para a sua conta, use “Alterar senha”.');
+        await query('UPDATE comanda.users SET password=$1 WHERE id=$2', [password, m.id]); await query('DELETE FROM comanda.sessions WHERE user_id=$1', [m.id]); await audit(u, 'super_senha', null, m.name);
+      }); }
       else throw new Aviso('Operação inválida.');
       return reply(res, 200, {ok: true});
     }

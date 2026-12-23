@@ -136,7 +136,8 @@ html:not([data-theme=dark]) .selo.bom{color:#14613a}
 .vazio{padding:34px 20px;text-align:center;color:var(--cinza);border:1px dashed var(--ferro);border-radius:10px;display:grid;gap:16px;justify-items:center}
 .bloco{background:var(--folha);border:1px solid var(--traco);border-radius:10px;padding:16px 18px;margin-top:16px}
 .bloco .lista{border:0;padding:0;border-radius:0;background:none}
-.estreito>.fraco{margin-top:14px}
+.estreito>.fraco,.lista.admins{margin-top:14px}
+@media (max-width:480px){.admins .linha{flex-wrap:wrap}.admins .linha>div:first-child{flex-basis:100%}}
 .abas{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--traco);margin-bottom:16px}
 .abas::-webkit-scrollbar{display:none}
 .abas button{border:0;background:none;padding:10px 12px;min-height:44px;color:var(--cinza);white-space:nowrap;border-bottom:3px solid transparent;margin-bottom:-1px}

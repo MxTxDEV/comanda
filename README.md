@@ -48,6 +48,7 @@ Mantenha o volume antigo montado em `/data` no primeiro deploy. Se o PostgreSQL 
 - **Salão**: comandas abertas primeiro, mesas livres embaixo. O pedido é montado e lançado de uma vez.
 - **Etapas**: recebido, em preparo, pronto, entregue. Produto marcado para não passar pela cozinha (bebidas) já entra pronto para entregar.
 - **Perfis**: garçom abre, lança e entrega; cozinha controla o preparo; caixa recebe e fecha; administrador faz tudo, inclusive cancelar item e pagamento, sempre com motivo.
+- **Super Admin**: cria e suspende estabelecimentos, entra como suporte e cadastra outros Super Admins.
 - **Caixa**: pagamentos parciais, divisão da conta, troco, suprimento, sangria e conferência no fechamento.
 - **Preço**: fica congelado no lançamento. Mudar o cardápio não altera contas abertas.
 - O sistema não processa Pix ou cartão, não emite nota fiscal e não faz estorno bancário.
