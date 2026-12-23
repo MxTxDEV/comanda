@@ -1,0 +1,32 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createServer} from 'node:net';
+test('API: autenticação, isolamento, pagamento, consulta pública e suporte',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'comanda-test-'));
+ const probe=createServer();await new Promise(r=>probe.listen(0,'127.0.0.1',r));const port=probe.address().port;await new Promise(r=>probe.close(r));
+ const base='http://localhost:'+port;
+ const child=spawn(process.execPath,['server.mjs'],{env:{...process.env,ROOT_EMAIL:'root@example.test',ROOT_PASSWORD:'local-test-password',SECURE_COOKIE:'false',PUBLIC_ORIGIN:base,DB_PATH:join(dir,'test.sqlite'),PORT:String(port)},stdio:['ignore','pipe','pipe']});
+ t.after(async()=>{child.kill();await new Promise(r=>child.once('exit',r));await rm(dir,{recursive:true,force:true})});
+ await new Promise((resolve,reject)=>{const tm=setTimeout(()=>reject(Error('servidor não iniciou')),10000);child.stdout.on('data',d=>{if(String(d).includes('iniciado')){clearTimeout(tm);resolve()}});child.once('error',reject);child.once('exit',()=>{clearTimeout(tm);reject(Error('servidor encerrou'))})});
+ const client=()=>({cookie:''});const root=client(),guest=client();
+ async function call(c,path,body,expected=200){const r=await fetch(base+'/api/'+path,{method:body===undefined?'GET':'POST',headers:{Origin:base,'Content-Type':'application/json',Cookie:c.cookie},...(body===undefined?{}:{body:JSON.stringify(body)})});const j=await r.json();assert.equal(r.status,expected,JSON.stringify(j));if(r.headers.get('set-cookie'))c.cookie=r.headers.get('set-cookie').split(';')[0];return j}
+ await call(guest,'state',undefined,401);await call(root,'login',{email:'root@example.test',password:'local-test-password'});
+ for(const n of ['um','dois'])await call(root,'platform',{type:'create',shop:n,name:'Dono',email:n+'@example.test',password:'local-test-password'});
+ const {shops}=await call(root,'state');await call(root,'platform',{type:'enter',shop:shops[0].id});
+ const state=c=>call(c,'state').then(d=>d.shop);
+ const action=async(c,a,status=200)=>call(c,'action',{version:(await state(c)).version,...a},status);
+ let s=await state(root);await action(root,{type:'open',table:s.tables[0].id});s=await state(root);const c=s.checks[0];
+ await action(root,{type:'add',check:c.id,product:s.products[0].id,qty:2});
+ assert.equal((await call(guest,'guest?token='+c.token)).total,2400);
+ await action(root,{type:'shiftOpen',initial:5000});await action(root,{type:'pay',check:c.id,method:'Pix',amount:1000});await action(root,{type:'pay',check:c.id,method:'Dinheiro',amount:1400});
+ const line=(await state(root)).checks[0].lines[0];
+ for(const status of ['preparando','pronto','entregue'])await action(root,{type:'stage',check:c.id,line:line.id,status});
+ await action(root,{type:'close',check:c.id});await call(guest,'guest?token='+c.token,undefined,404);
+ const second=client();await call(second,'login',{email:'dois@example.test',password:'local-test-password'});assert.deepEqual((await state(second)).checks,[]);
+ await action(second,{type:'add',check:c.id,product:s.products[0].id,qty:1},400);await call(second,'platform',{type:'enter',shop:shops[0].id},403);
+ await call(root,'platform',{type:'exit'});assert((await call(root,'state')).platformAudit.length>8);
+});
