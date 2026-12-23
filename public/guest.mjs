@@ -1,11 +1,11 @@
 // Tela do cliente, aberta pelo link que chega no WhatsApp.
-import {$, e, brl, time, stages, piece, morph, logo} from './ui.mjs';
+import {$, e, brl, figure, time, stages, piece, morph, logo} from './ui.mjs';
 
 const order = ['pendente', 'preparando', 'pronto', 'entregue'];
 const message = (title, text) => '<div class="conta-fim"><h1>' + e(title) + '</h1><p>' + e(text) + '</p></div>';
 export function guestHtml(g, {offline = false, updated = Date.now()} = {}) {
   const coming = g.lines.filter(l => l.status !== 'entregue').sort((a, b) => order.indexOf(b.status) - order.indexOf(a.status)), done = g.lines.filter(l => l.status === 'entregue');
-  const item = l => '<li class="' + l.status + '">' + piece(l.status) + '<div><b>' + l.qty + '× ' + e(l.name) + '</b><small>' + {pendente: 'A cozinha recebeu', preparando: 'Na brasa', pronto: 'Saindo para a mesa', entregue: 'Entregue'}[l.status] + ', pedido às ' + time(l.createdAt) + '</small></div><span class="valor">' + brl(l.qty * l.price) + '</span></li>';
+  const item = l => '<li class="' + l.status + (l.photo ? ' com-foto' : '') + '">' + piece(l.status) + '<div><b>' + l.qty + '× ' + e(l.name) + '</b><small>' + {pendente: 'A cozinha recebeu', preparando: 'Na brasa', pronto: 'Saindo para a mesa', entregue: 'Entregue'}[l.status] + ', pedido às ' + time(l.createdAt) + '</small></div>' + (l.photo ? figure(l) : '') + '<span class="valor">' + brl(l.qty * l.price) + '</span></li>';
   return '<header><p>' + e(g.shop) + '</p><h1>' + e(g.table) + '</h1><p class="ao-vivo' + (offline ? ' caiu' : '') + '"><i></i>' + (offline ? 'Sem conexão. Valores das ' + time(updated) : 'Atualiza sozinha') + '</p></header>'
     + '<section class="conta-valor"><span>' + (g.due || !g.total ? 'Falta pagar' : 'Conta paga') + '</span><strong>' + brl(g.due || !g.total ? g.due : g.total) + '</strong>' + (g.paid && g.due ? '<small>Total ' + brl(g.total) + ', já pago ' + brl(g.paid) + '</small>' : '') + '</section>'
     + (g.lines.length ? (coming.length ? '<section><h2>A caminho</h2><ul class="itens haste">' + coming.map(item).join('') + '</ul></section>' : '') + (done.length ? '<section><h2>Na mesa</h2><ul class="itens haste">' + done.map(item).join('') + '</ul></section>' : '') : '<p class="vazio">Seus pedidos aparecem aqui assim que forem lançados.</p>')

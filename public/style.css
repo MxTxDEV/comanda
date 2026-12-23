@@ -128,6 +128,8 @@ nav em{font-style:normal;font-size:.75rem;font-weight:600;background:var(--mosta
 .pausado>div:first-child,.pausado .figura,.pausado>div>b{opacity:.55}
 .riscado{color:var(--cinza)}.riscado .valor,.riscado b{text-decoration:line-through}
 .figura{font-size:1.5rem;line-height:1}
+.lista:has(.foto) .figura{width:48px;text-align:center}
+.foto{display:block;width:48px;height:48px;border-radius:8px;object-fit:cover;flex:none;background:var(--afundado)}
 .selo{font-size:.875rem;font-weight:600;padding:3px 9px;border-radius:6px;white-space:nowrap;background:var(--afundado)}
 .selo.bom{background:var(--verde-claro);color:var(--verde)}
 html:not([data-theme=dark]) .selo.bom{color:#14613a}
@@ -156,6 +158,11 @@ html:not([data-theme=dark]) .selo.bom{color:#14613a}
 .produtos{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
 .produto{position:relative;display:grid;gap:4px;justify-items:start;align-content:start;text-align:left;background:var(--folha);border:1px solid var(--traco);border-radius:10px;padding:14px;min-height:116px}
 .produto .figura{margin-bottom:4px}
+.com-fotos .produto{padding:0 0 12px;overflow:hidden;grid-template-rows:auto 1fr auto}
+.com-fotos .produto>:not(.capa,.conta){margin:0 12px}
+.com-fotos .capa{width:100%;height:auto;aspect-ratio:4/3;border-radius:0;margin-bottom:6px}
+.com-fotos .figura.capa{display:grid;place-items:center;font-size:2.75rem;background:var(--afundado)}
+.com-fotos .conta{box-shadow:0 0 0 3px var(--folha)}
 .produto b{line-height:1.25}
 .produto .valor{color:var(--cinza);font-weight:400;align-self:end}
 .produto:hover{border-color:var(--ferro)}
@@ -274,7 +281,10 @@ html:not([data-theme=dark]) .selo.bom{color:#14613a}
 .bolha{outline:none;cursor:pointer}
 .bolha circle{fill:color-mix(in srgb,var(--cor) 34%,var(--folha));stroke:var(--cor);stroke-width:2}
 .bolha.ativo circle{fill:color-mix(in srgb,var(--cor) 60%,var(--folha))}
-.bolha text{pointer-events:none}
+.bolha text,.bolha image{pointer-events:none}
+.bolha .aro{fill:none}
+.bolha .aro.sombra{fill:#0c1110a8}
+.bolha.ativo .aro{fill:#0c111055}
 .grafico .nome{fill:var(--tinta);font-size:13px}
 .celula{fill:color-mix(in srgb,var(--brasa) var(--q),var(--afundado));outline:none}
 .celula.ativo{stroke:var(--tinta);stroke-width:2}
@@ -296,6 +306,7 @@ html:not([data-theme=dark]) .selo.bom{color:#14613a}
 .bi .ranking small{display:block;margin-top:3px}
 .bi .ranking div>span{color:var(--tinta);font-weight:600;white-space:nowrap}
 .bi .ranking b span{font-weight:400}
+.bi .ranking .foto{display:inline-block;width:30px;height:30px;border-radius:6px;vertical-align:-9px;margin-right:8px}
 .tabela summary{cursor:pointer;font-weight:600;min-height:28px}
 .rolagem{overflow-x:auto;display:grid;gap:22px;margin-top:12px}
 .tabela table{border-collapse:collapse;width:100%;font-size:.9375rem}
@@ -362,9 +373,19 @@ dialog footer .btn[type=submit]{flex:2}
 .opcoes span{display:grid;place-items:center;min-height:48px;border:1px solid var(--ferro);border-radius:8px;font-weight:600}
 .opcoes :checked+span{border-color:var(--brasa);box-shadow:inset 0 0 0 1px var(--brasa);background:var(--brasa-clara);color:var(--brasa-texto)}
 .opcoes :focus-visible+span{outline:3px solid var(--mostarda);outline-offset:2px}
-.dividir{display:flex;align-items:center;gap:6px;margin-top:12px;font-size:.9375rem}
-.dividir span{margin-right:auto}
-.dividir button{width:44px;height:40px;border:1px solid var(--traco);border-radius:8px;background:none;font-weight:600}
+.dividir{display:flex;align-items:center;gap:6px;margin-top:14px}
+.dividir div{flex:1;display:grid;font-size:.9375rem;line-height:1.3}
+.dividir output{color:var(--cinza)}
+.dividir input{width:62px;text-align:center;font-weight:800;font-size:1.125rem;padding:6px}
+.dividir .btn{border-color:var(--traco)}
+.escolher-foto{display:flex;align-items:center;gap:16px;margin-top:8px}
+.escolher-foto>div:last-child{display:grid;gap:6px;justify-items:start}
+.escolher-foto label{position:relative;overflow:hidden}
+.escolher-foto [type=file]{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;min-height:0;padding:0}
+.escolher-foto label:focus-within{outline:3px solid var(--mostarda);outline-offset:2px}
+.previa-foto>*{width:112px;height:112px;border-radius:12px}
+.previa-foto .figura{display:grid;place-items:center;font-size:3.25rem;background:var(--afundado)}
+[hidden]{display:none!important}
 .troco output{display:block;font-weight:800;font-size:1.25rem;margin-top:8px;color:var(--verde)}
 .qr{display:block;width:min(280px,100%);margin:16px auto 0;background:#fff;padding:10px;border-radius:8px}
 #toast{position:fixed;inset:auto auto 24px 50%;margin:0;pointer-events:none;translate:-50% 20px;z-index:20;background:var(--carvao);color:#fff;border:1px solid #3a4541;border-radius:10px;padding:12px 16px;display:flex;align-items:center;gap:14px;width:max-content;max-width:calc(100vw - 24px);opacity:0;visibility:hidden;transition:opacity .15s,translate .15s,visibility .15s}
@@ -385,6 +406,8 @@ dialog footer .btn[type=submit]{flex:2}
 .cliente section h2{margin:22px 0 4px}
 .haste{position:relative}
 .haste li{grid-template-columns:26px minmax(0,1fr) auto;padding:12px 0;gap:4px 14px}
+.haste li.com-foto{grid-template-columns:26px minmax(0,1fr) auto auto}
+.haste .foto{width:52px;height:52px}
 .haste .pedaco{width:26px;height:24px;border-radius:7px}
 .haste li:not(:last-child)::before{left:12px}
 .haste .preparando .pedaco{animation:brasa 1.8s ease-in-out infinite alternate}

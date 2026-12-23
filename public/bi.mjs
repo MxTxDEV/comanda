@@ -65,10 +65,10 @@ export function insights(s, checks, kind, now = Date.now()) {
     bump(tables, tableName(s, c), () => ({name: tableName(s, c), value: 0, closed: 0, stay: 0}), t => { t.value += value; t.closed++; t.stay += stay; });
     for (const l of lines) {
       const p = products.get(l.productId), v = l.qty * l.price, category = p?.category || 'Outros';
-      bump(items, l.name, () => ({name: l.name, icon: l.icon || p?.icon || '', category, qty: 0, value: 0}), i => { i.qty += l.qty; i.value += v; });
+      bump(items, l.name, () => ({name: l.name, icon: l.icon || p?.icon || '', photo: p?.photo || '', category, qty: 0, value: 0}), i => { i.qty += l.qty; i.value += v; });
       bump(cats, category, () => ({name: category, value: 0, qty: 0}), k => { k.value += v; k.qty += l.qty; });
       if (l.by) bump(team, l.by, () => ({name: l.by, value: 0, qty: 0}), t => { t.value += v; t.qty += l.qty; });
-      if (l.readyAt && !l.direct) bump(kitchen, l.name, () => ({name: l.name, icon: l.icon || '', sum: 0, n: 0}), k => { k.sum += Math.max(0, (new Date(l.readyAt) - new Date(l.createdAt)) / 60000); k.n++; });
+      if (l.readyAt && !l.direct) bump(kitchen, l.name, () => ({name: l.name, icon: l.icon || '', photo: products.get(l.productId)?.photo || '', sum: 0, n: 0}), k => { k.sum += Math.max(0, (new Date(l.readyAt) - new Date(l.createdAt)) / 60000); k.n++; });
     }
   }
   // Mapa de calor em média por dia da semana: um mês com cinco sextas não parece mais forte só por isso.

@@ -250,7 +250,9 @@ export function apply(s, a, role = 'owner', actor = 'Demonstração') {
       if (!money(a.price) || a.price === 0 || a.price > 100000000) fail('Informe um preço maior que zero.');
       const p = a.id ? need(s.products.find(p => p.id === a.id), 'Produto não encontrado.') : null;
       const icon = [...new Intl.Segmenter('pt-BR').segment(str(a.icon, 40))][0]?.segment || '🍽️';
-      const data = {name, category, price: a.price, description: str(a.description, 250), icon, active: a.active !== false, kitchen: a.kitchen === undefined ? p?.kitchen ?? category !== 'Bebidas' : a.kitchen === true};
+      const photo = a.photo === undefined ? p?.photo || '' : str(a.photo, 400000);
+      if (photo && !/^([-a-f0-9]{36}|data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$/.test(photo)) fail('Foto inválida. Escolha outra.');
+      const data = {name, category, photo, price: a.price, description: str(a.description, 250), icon, active: a.active !== false, kitchen: a.kitchen === undefined ? p?.kitchen ?? category !== 'Bebidas' : a.kitchen === true};
       if (p) Object.assign(p, data); else s.products.push({id: uid(), ...data});
       details = name + ', ' + brl(a.price); break;
     }
@@ -301,7 +303,7 @@ export function guestView(s, token) {
   const c = s.checks.find(x => x.token === token && x.status === 'aberta');
   if (!c || !s.active) return null;
   return {shop: s.name, table: tableName(s, c), number: c.number, openedAt: c.openedAt,
-    lines: liveLines(c).map(({name, icon, qty, price, status, createdAt}) => ({name, icon, qty, price, status, createdAt})), total: total(c), paid: paid(c), due: due(c)};
+    lines: liveLines(c).map(({productId, name, icon, qty, price, status, createdAt}) => ({name, icon, photo: s.products.find(p => p.id === productId)?.photo || '', qty, price, status, createdAt})), total: total(c), paid: paid(c), due: due(c)};
 }
 
 /** Recorte do estabelecimento para cada perfil: ninguém recebe do servidor o que não usa. */

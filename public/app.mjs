@@ -1,5 +1,5 @@
 import {newShop, upgrade, apply, due, total, openChecks, guestView, shopView, report, period, methods, can, tableName, waMessage, nextStage, previousStage, uid, liveLines} from './core.mjs';
-import {$, e, brl, stages, roleNames, store, icon, btn, field, moneyField, phoneField, choose, check, parseMoney, morph, flash, openModal, closeModal, modal, logo, digits, plural} from './ui.mjs';
+import {$, e, brl, figure, stages, roleNames, store, icon, btn, field, moneyField, phoneField, choose, check, parseMoney, morph, flash, openModal, closeModal, modal, logo, digits, plural} from './ui.mjs';
 import * as views from './views.mjs';
 import {startGuest} from './guest.mjs';
 import {insights} from './bi.mjs';
@@ -172,6 +172,32 @@ function contactForm(c) {
     onSubmit: async a => { await act({type: 'contact', check: c.id, phone: a.phone, name: a.name}); const now = currentCheck(); if (now?.phone && !data.whatsapp && now.phone !== c.phone) { linkDialog(now); return false; } flash('Cliente salvo.'); }});
 }
 
+/* ---------- Divisão da conta ---------- */
+/** Quantas pessoas ainda faltam pagar em cada comanda dividida, para a próxima cobrança já abrir certa. */
+const splits = new Map(), headcount = v => Math.min(200, Math.max(1, Number(digits(v)) || 1));
+function stepPeople(delta) { const input = $('[name=people]', modal); if (!input) return; input.value = headcount(headcount(input.value) + delta); input.dispatchEvent(new Event('input', {bubbles: true})); }
+
+/* ---------- Fotos ---------- */
+/** Corta no centro e diminui no próprio aparelho: a foto sobe leve e sem os dados de localização da câmera. */
+async function preparePhoto(file) {
+  const image = new Image();
+  try {
+    const source = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(file); });
+    await new Promise((ok, no) => { image.onload = ok; image.onerror = no; image.src = source; });
+  } catch { throw Error('Não consegui abrir essa foto. Tente outra, em JPG ou PNG.'); }
+  const size = Math.min(live ? 720 : 320, Math.max(image.naturalWidth, image.naturalHeight)), side = Math.min(image.naturalWidth, image.naturalHeight), canvas = Object.assign(document.createElement('canvas'), {width: size, height: size}), g = canvas.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, size, size); g.imageSmoothingQuality = 'high';
+  g.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, size, size);
+  return canvas.toDataURL('image/jpeg', live ? .82 : .7);
+}
+async function uploadPhoto(dataUrl) {
+  if (!live) return dataUrl;
+  const raw = atob(dataUrl.split(',')[1]), blob = new Blob([Uint8Array.from(raw, c => c.charCodeAt(0))], {type: 'image/jpeg'});
+  let r; try { r = await fetch('/api/photo', {method: 'POST', headers: {'Content-Type': 'image/jpeg'}, body: blob}); } catch { throw Error('A foto não subiu. Confira a internet e tente de novo.'); }
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw Error(j.error || 'A foto não subiu. Tente de novo.');
+  return j.photo;
+}
+
 /* ---------- Ações ---------- */
 const find = id => data.shop.checks.find(c => c.id === id);
 const actions = {
@@ -207,12 +233,19 @@ const actions = {
   discard: id => openModal({title: 'Descartar comanda', submit: 'Descartar', cancel: 'Voltar', danger: true, body: '<p>A mesa fica livre e esta comanda vazia não entra nos relatórios.</p>', onSubmit: async () => { await act({type: 'discard', check: id}); go({check: null}); }}),
   pay(id) {
     if (!data.shop.shiftOpen) return can(role(), 'shiftOpen') ? openModal({title: 'O caixa está fechado', submit: 'Ir para o caixa', body: '<p>Abra o caixa para começar a receber.</p>', onSubmit: () => go({view: 'caixa', check: null})}) : flash('Abra o caixa antes de receber.');
-    const c = find(id), balance = due(c);
-    openModal({title: 'Receber de ' + tableName(data.shop, c), submit: 'Registrar pagamento', body: '<fieldset class="opcoes"><legend>Forma de pagamento</legend>' + methods.map((m, i) => '<label><input type="radio" name="method" value="' + m + '"' + (i === 1 ? ' checked' : '') + '><span>' + m + '</span></label>').join('') + '</fieldset>' + moneyField('Valor', 'amount', balance, 'Falta pagar ' + brl(balance)) + '<div class="dividir"><span>Dividir a conta por</span>' + [2, 3, 4, 5].map(n => '<button type="button" data-split="' + n + '">' + n + '</button>').join('') + '</div><div class="troco" hidden>' + field('Cliente entregou', 'given', {attrs: 'data-mask="money" inputmode="numeric" autocomplete="off" placeholder="Para calcular o troco"'}) + '<output></output></div><p class="fraco">Confirme Pix e cartão no banco ou na maquininha antes de registrar.</p>',
-      onSubmit: async a => { await act({type: 'pay', check: id, method: a.method, amount: parseMoney(a.amount), due: balance}); const now = find(id); flash(due(now) ? 'Recebido. Falta ' + brl(due(now)) + '.' : 'Conta paga.'); }});
-    const form = $('form', modal), sync = () => { const cash = new FormData(form).get('method'), box = $('.troco', form), change = parseMoney(form.elements.given.value) - parseMoney(form.elements.amount.value); box.hidden = cash !== 'Dinheiro'; $('output', box).textContent = change > 0 ? 'Troco ' + brl(change) : ''; };
-    form.addEventListener('input', () => setTimeout(sync)); form.addEventListener('click', ev => { const n = Number(ev.target.dataset?.split); if (n) { form.elements.amount.value = brl(Math.ceil(balance / n)); sync(); } });
+    const c = find(id), balance = due(c), people = splits.get(id) || 1, share = n => Math.ceil(balance / n);
+    openModal({title: 'Receber de ' + tableName(data.shop, c), submit: 'Registrar pagamento', body: '<fieldset class="opcoes"><legend>Forma de pagamento</legend>' + methods.map((m, i) => '<label><input type="radio" name="method" value="' + m + '"' + (i === 1 ? ' checked' : '') + '><span>' + m + '</span></label>').join('') + '</fieldset>' + moneyField('Valor', 'amount', Math.ceil(balance / people), 'Falta pagar ' + brl(balance)) + '<div class="dividir"><div><b>Dividir por quantas pessoas?</b><output></output></div>' + btn('', 'splitLess', {ic: 'menos', cls: 'so-icone', aria: 'Uma pessoa a menos'}) + '<input name="people" inputmode="numeric" autocomplete="off" maxlength="3" value="' + people + '" aria-label="Quantidade de pessoas">' + btn('', 'splitMore', {ic: 'mais', cls: 'so-icone', aria: 'Uma pessoa a mais'}) + '</div><div class="troco" hidden>' + field('Cliente entregou', 'given', {attrs: 'data-mask="money" inputmode="numeric" autocomplete="off" placeholder="Para calcular o troco"'}) + '<output></output></div><p class="fraco">Confirme Pix e cartão no banco ou na maquininha antes de registrar.</p>',
+      onSubmit: async a => { await act({type: 'pay', check: id, method: a.method, amount: parseMoney(a.amount), due: balance});
+        const rest = due(find(id)), n = headcount(a.people), left = n > 1 && parseMoney(a.amount) === share(n) ? n - 1 : 0;
+        if (rest && left) splits.set(id, left); else splits.delete(id);
+        flash(!rest ? 'Conta paga.' : left ? 'Recebido. ' + (left === 1 ? 'Falta 1 pessoa, com ' : 'Faltam ' + left + ' pessoas, ') + brl(Math.ceil(rest / left)) + (left === 1 ? '.' : ' cada.') : 'Recebido. Falta ' + brl(rest) + '.');
+      }});
+    const form = $('form', modal), sync = () => { const cash = new FormData(form).get('method'), box = $('.troco', form), change = parseMoney(form.elements.given.value) - parseMoney(form.elements.amount.value); box.hidden = cash !== 'Dinheiro'; $('output', box).textContent = change > 0 ? 'Troco ' + brl(change) : ''; const n = headcount(form.elements.people.value); $('.dividir output', form).textContent = n > 1 && parseMoney(form.elements.amount.value) === share(n) ? brl(share(n)) + ' por pessoa' : ''; };
+    form.addEventListener('input', ev => { if (ev.target.name === 'people') { ev.target.value = digits(ev.target.value); form.elements.amount.value = brl(share(headcount(ev.target.value))); return sync(); } setTimeout(sync); });
+    form.addEventListener('focusout', ev => { if (ev.target.name === 'people') ev.target.value = headcount(ev.target.value); });
+    sync();
   },
+  splitLess: () => stepPeople(-1), splitMore: () => stepPeople(1),
   voidPay: id => { const check = ui.check, p = currentCheck().payments.find(p => p.id === id); openModal({title: 'Cancelar pagamento de ' + brl(p.amount), submit: 'Cancelar pagamento', cancel: 'Voltar', danger: true, body: '<p>O valor volta para o saldo da comanda. A devolução no Pix ou cartão é feita por você no banco ou na maquininha.</p>' + field('Motivo', 'reason', {attrs: 'required maxlength="100"'}), onSubmit: a => act({type: 'voidPay', check, payment: id, reason: a.reason})}); },
   close(id) {
     const c = find(id), pending = liveLines(c).filter(l => l.status !== 'entregue');
@@ -224,8 +257,16 @@ const actions = {
   preview: token => { const box = document.createElement('div'); box.className = 'previa'; box.innerHTML = '<div class="previa-topo">' + btn('Voltar para o sistema', 'endPreview', {ic: 'voltar'}) + '</div><div></div>'; document.body.append(box); startGuest(box.lastChild, async () => { const g = guestView(demoShop(), token); if (!g) throw Object.assign(Error(), {status: 410}); return g; }); $('button', box).onclick = () => { box.remove(); document.title = 'ID Eats'; }; },
   product(id) {
     const p = data.shop.products.find(x => x.id === id), cats = [...new Set(data.shop.products.map(p => p.category))];
-    openModal({title: p ? 'Editar produto' : 'Novo produto', submit: 'Salvar produto', body: field('Nome', 'name', {value: p?.name, attrs: 'required maxlength="100"'}) + '<div class="par">' + moneyField('Preço', 'price', p?.price ?? null) + field('Ícone (emoji)', 'icon', {value: p?.icon || '🍢'}) + '</div>' + field('Categoria', 'category', {value: p?.category || 'Espetinhos', attrs: 'required maxlength="50" list="categorias"'}) + '<datalist id="categorias">' + cats.map(c => '<option value="' + e(c) + '">').join('') + '</datalist>' + field('Descrição', 'description', {value: p?.description, attrs: 'maxlength="250"'}) + check('Passa pela cozinha', 'kitchen', p?.kitchen ?? true, 'Desligue para bebidas: elas já entram prontas para entregar') + check('Disponível para vender', 'active', p?.active ?? true),
-      onSubmit: async a => { await act({type: 'product', id: id || undefined, ...a, price: parseMoney(a.price), kitchen: a.kitchen === 'on', active: a.active === 'on'}); flash('Produto salvo.'); }});
+    let photo = p?.photo || '', fresh = false;
+    openModal({title: p ? 'Editar produto' : 'Novo produto', submit: 'Salvar produto', body: '<div class="escolher-foto"><div class="previa-foto"></div><div><label class="btn"><input type="file" accept="image/*" aria-label="Escolher foto do produto"><span></span></label><button type="button" class="btn leve" data-photo="remove"><span>Remover foto</span></button></div></div>' + field('Nome', 'name', {value: p?.name, attrs: 'required maxlength="100"'}) + '<div class="par">' + moneyField('Preço', 'price', p?.price ?? null) + field('Emoji, se não tiver foto', 'icon', {value: p?.icon || '🍢'}) + '</div>' + field('Categoria', 'category', {value: p?.category || 'Espetinhos', attrs: 'required maxlength="50" list="categorias"'}) + '<datalist id="categorias">' + cats.map(c => '<option value="' + e(c) + '">').join('') + '</datalist>' + field('Descrição', 'description', {value: p?.description, attrs: 'maxlength="250"'}) + check('Passa pela cozinha', 'kitchen', p?.kitchen ?? true, 'Desligue para bebidas: elas já entram prontas para entregar') + check('Disponível para vender', 'active', p?.active ?? true),
+      onSubmit: async a => { if (fresh) { photo = await uploadPhoto(photo); fresh = false; } await act({type: 'product', id: id || undefined, ...a, photo, price: parseMoney(a.price), kitchen: a.kitchen === 'on', active: a.active === 'on'}); flash('Produto salvo.'); }});
+    const form = $('form', modal), file = $('[type=file]', form), show = () => { $('.previa-foto', form).innerHTML = figure({photo, icon: form.elements.icon.value}); $('.escolher-foto label span', form).textContent = photo ? 'Trocar foto' : 'Escolher foto'; $('[data-photo]', form).hidden = !photo; };
+    file.onchange = async () => {
+      const error = $('.erro', form); error.hidden = true; if (!file.files[0]) return;
+      try { photo = await preparePhoto(file.files[0]); fresh = true; show(); } catch (err) { error.textContent = err.message; error.hidden = false; }
+      file.value = '';
+    };
+    $('[data-photo]', form).onclick = () => { photo = ''; fresh = false; show(); }; form.elements.icon.oninput = show; show();
   },
   shiftOpen: () => openModal({title: 'Abrir caixa', submit: 'Abrir caixa', body: moneyField('Dinheiro na gaveta agora', 'initial', 0, 'Conte as notas e moedas do troco'), onSubmit: a => act({type: 'shiftOpen', initial: parseMoney(a.initial)})}),
   movement: id => openModal({title: id === 'sangria' ? 'Sangria' : 'Suprimento', submit: id === 'sangria' ? 'Registrar sangria' : 'Registrar suprimento', body: '<p>' + (id === 'sangria' ? 'Dinheiro que sai da gaveta.' : 'Dinheiro que entra na gaveta sem ser venda.') + '</p>' + moneyField('Valor', 'amount') + field('Motivo', 'reason', {attrs: 'required maxlength="100"'}), onSubmit: a => act({type: 'movement', kind: id, amount: parseMoney(a.amount), reason: a.reason})}),

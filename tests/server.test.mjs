@@ -248,3 +248,19 @@ it('Super Admin: cria outro, desativa, troca senha, e loja nenhuma consegue isso
   assert.equal(st.admins.filter(x => x.active).length, 1); assert(st.platformAudit.some(x => x.action === 'super_criado' && x.details === 'Novo'));
   if (left === second) { await call(second, 'admins', {type: 'toggle', id: first}); root = await login('root@example.test'); }
 });
+
+it('fotos: sobe, aparece para o cliente, troca apaga a antiga e uma loja não usa a da outra', async () => {
+  const {call, act, shop, base, login} = app, jpeg = n => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(3000, n), Buffer.from([0, 39, 92, 255])]);
+  const send = async (c, body, type = 'image/jpeg', origin = base) => { const r = await fetch(base + '/api/photo', {method: 'POST', headers: {Origin: origin, 'Content-Type': type, Cookie: c.cookie || ''}, body}); return {status: r.status, ...await r.json()}; };
+  assert.equal((await send({}, jpeg(1))).status, 401); assert.equal((await send(await login('attendant@example.test'), jpeg(1))).status, 403); assert.equal((await send(one, jpeg(1), 'image/jpeg', 'https://outro.test')).status, 403);
+  assert.equal((await send(one, Buffer.from('<svg onload=alert(1)>'.repeat(20)), 'image/svg+xml')).status, 400); assert.equal((await send(one, Buffer.alloc(1600000, 1))).status, 400);
+  const first = (await send(one, jpeg(1))).photo, s = await shop(one), p = s.products[0], save = (c, photo, status) => act(c, {type: 'product', id: p.id, name: p.name, category: p.category, price: p.price, icon: p.icon, photo}, status);
+  await save(one, first); let r = await fetch(base + '/foto/' + first); assert.equal(r.headers.get('content-type'), 'image/jpeg'); assert.match(r.headers.get('cache-control'), /immutable/); assert(Buffer.from(await r.arrayBuffer()).equals(jpeg(1)), 'bytes iguais aos enviados');
+  await act(one, {type: 'product', id: p.id, name: p.name, category: p.category, price: p.price}); assert.equal((await shop(one)).products[0].photo, first, 'editar sem mexer na foto não apaga');
+  const other = await login('root@example.test'); await call(other, 'platform', {type: 'create', shop: 'tres', name: 'Dono', email: 'tres@example.test', password: PASSWORD}); const three = await login('tres@example.test'), q = (await shop(three)).products[0];
+  await act(three, {type: 'product', id: q.id, name: q.name, category: q.category, price: q.price, photo: first}, 400); await act(one, {type: 'product', id: p.id, name: p.name, category: p.category, price: p.price, photo: 'data:image/png;base64,AAAA'}, 400);
+  const at = await shop(one), {check} = await act(one, {type: 'open', table: at.tables.find(t => !at.checks.some(c => c.status === 'aberta' && c.table === t.id)).id}), c = (await shop(one)).checks.find(c => c.id === check);
+  await act(one, {type: 'add', check, product: p.id, qty: 1}); assert.equal((await call({}, 'guest?token=' + c.token)).lines[0].photo, first);
+  const second = (await send(one, jpeg(2))).photo; await save(one, second); assert.equal((await fetch(base + '/foto/' + first)).status, 404); assert.equal((await fetch(base + '/foto/' + second)).status, 200);
+  await save(one, ''); assert.equal((await fetch(base + '/foto/' + second)).status, 404); assert.equal((await fetch(base + '/foto/' + randomUUID())).status, 404);
+});

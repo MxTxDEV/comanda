@@ -1,8 +1,8 @@
 // Peças de interface usadas em todas as telas.
 import {ZONE, formatPhone} from './core.mjs';
-import {e, brl} from './format.mjs';
+import {e, brl, figure, photoUrl} from './format.mjs';
 export const $ = (sel, root = document) => root.querySelector(sel);
-export {e, brl};
+export {e, brl, figure, photoUrl};
 const fmt = options => { const f = new Intl.DateTimeFormat('pt-BR', {timeZone: ZONE, ...options}); return v => f.format(new Date(v)); };
 export const dateTime = fmt({day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
 export const time = fmt({hour: '2-digit', minute: '2-digit'});
@@ -94,7 +94,7 @@ export function openModal({title, body, submit = 'Salvar', onSubmit, danger = fa
     finally { button.disabled = false; }
   };
   if (!modal.open) modal.showModal();
-  $('.corpo input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([readonly]), .corpo select, .corpo textarea', modal)?.focus();
+  $('.corpo input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file]):not([readonly]), .corpo select, .corpo textarea', modal)?.focus();
 }
 modal.addEventListener('click', ev => { if (ev.target === modal) closeModal(); });
 document.addEventListener('input', ev => {

@@ -49,7 +49,8 @@ Mantenha o volume antigo montado em `/data` no primeiro deploy. Se o PostgreSQL 
 - **Etapas**: recebido, em preparo, pronto, entregue. Produto marcado para não passar pela cozinha (bebidas) já entra pronto para entregar.
 - **Perfis**: garçom abre, lança e entrega; cozinha controla o preparo; caixa recebe e fecha; administrador faz tudo, inclusive cancelar item e pagamento, sempre com motivo.
 - **Super Admin**: cria e suspende estabelecimentos, entra como suporte e cadastra outros Super Admins.
-- **Caixa**: pagamentos parciais, divisão da conta, troco, suprimento, sangria e conferência no fechamento.
+- **Fotos**: cada produto pode ter foto, tirada na hora ou da galeria. Ela é cortada e reduzida no aparelho e fica no PostgreSQL, junto do backup. Sem foto, aparece o emoji.
+- **Caixa**: pagamentos parciais, divisão da conta por qualquer número de pessoas, troco, suprimento, sangria e conferência no fechamento.
 - **Relatórios (BI)**: movimento comparado com o período anterior, candle do ticket, bolhas do cardápio, mapa de calor, pagamentos, categorias, atendentes, tempo de cozinha, mesas e cancelamentos. Atendente e tempo de cozinha contam a partir desta versão.
 - **Preço**: fica congelado no lançamento. Mudar o cardápio não altera contas abertas.
 - O sistema não processa Pix ou cartão, não emite nota fiscal e não faz estorno bancário.

@@ -1,6 +1,6 @@
 // Telas do sistema. Cada função recebe `ctx` (dados + estado da tela) e devolve HTML.
 import {total, paid, due, liveLines, methods, nextStage, canStage, can, tableName, openChecks, formatPhone} from './core.mjs';
-import {e, brl, dateTime, time, ago, minutes, plural, stages, roleNames, icon, btn, empty, piece, skewer, logo, field, check} from './ui.mjs';
+import {e, brl, dateTime, time, ago, minutes, plural, stages, roleNames, icon, btn, empty, piece, skewer, logo, field, check, figure} from './ui.mjs';
 import {palette, metrics, spark, categoryParts, dayLabel} from './charts.mjs';
 
 const money = (n, cls = '') => '<span class="valor ' + cls + '">' + brl(n) + '</span>';
@@ -51,7 +51,7 @@ export function comanda(ctx, c) {
   const products = s.products.filter(p => p.active), cats = ['Todos', ...new Set(products.map(p => p.category))], plain = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const found = products.filter(p => (ctx.category === 'Todos' || p.category === ctx.category) && plain(p.name).includes(plain(ctx.query)));
   const menu = !adding ? '' : '<section class="cardapio"><label class="busca">' + icon('busca') + '<input id="search" type="search" value="' + e(ctx.query) + '" placeholder="Buscar no cardápio" aria-label="Buscar no cardápio"></label>' + tabs(cats.map(x => [x, x]), ctx.category, 'category')
-    + (found.length ? '<div class="produtos">' + found.map(p => { const q = items.find(i => i.product === p.id)?.qty; return '<button type="button" class="produto' + (q ? ' marcado' : '') + '" data-key="' + p.id + '" data-act="more" data-id="' + p.id + '"><span class="figura" aria-hidden="true">' + e(p.icon) + '</span><b>' + e(p.name) + '</b>' + money(p.price) + (q ? '<span class="conta" aria-label="' + q + ' no pedido">' + q + '</span>' : '') + '</button>'; }).join('') + '</div>' : empty('Nenhum produto com esse nome.'))
+    + (found.length ? '<div class="produtos' + (products.some(p => p.photo) ? ' com-fotos' : '') + '">' + found.map(p => { const q = items.find(i => i.product === p.id)?.qty; return '<button type="button" class="produto' + (q ? ' marcado' : '') + '" data-key="' + p.id + '" data-act="more" data-id="' + p.id + '">' + figure(p, 'capa') + '<b>' + e(p.name) + '</b>' + money(p.price) + (q ? '<span class="conta" aria-label="' + q + ' no pedido">' + q + '</span>' : '') + '</button>'; }).join('') + '</div>' : empty('Nenhum produto com esse nome.'))
     + (items.length ? '<button type="button" class="btn principal barra" data-act="pane" data-id="conta"><span>Revisar ' + plural(draftCount(items), 'item', 'itens') + '</span>' + money(draftTotal(items)) + '</button>' : '') + '</section>';
   const list = lines.length ? '<ul class="itens">' + lines.map(l => {
     const to = nextStage[l.status], step = open && to && canStage(ctx.role, l.status, to) ? btn(verbs[to], 'stage', {id: c.id + '|' + l.id, cls: 'leve'}) : '';
@@ -97,7 +97,7 @@ export function caixa(ctx) {
 /* ---------- Cardápio ---------- */
 export function cardapio(ctx) {
   const groups = Map.groupBy ? Map.groupBy(ctx.shop.products, p => p.category) : ctx.shop.products.reduce((m, p) => m.set(p.category, [...m.get(p.category) || [], p]), new Map());
-  return head('Cardápio', btn('Novo produto', 'product', {ic: 'mais', cls: 'principal'})) + [...groups].map(([cat, list]) => '<section data-key="' + e(cat) + '"><h2>' + e(cat) + '</h2><div class="lista">' + list.map(p => '<button type="button" class="linha toque' + (p.active ? '' : ' pausado') + '" data-key="' + p.id + '" data-act="product" data-id="' + p.id + '"><span class="figura" aria-hidden="true">' + e(p.icon) + '</span><div><b>' + e(p.name) + '</b><small>' + e([p.description, p.kitchen ? '' : 'Não passa pela cozinha'].filter(Boolean).join('. ')) + '</small></div>' + (p.active ? '' : '<span class="selo atento">Pausado</span>') + money(p.price) + '</button>').join('') + '</div></section>').join('');
+  return head('Cardápio', btn('Novo produto', 'product', {ic: 'mais', cls: 'principal'})) + [...groups].map(([cat, list]) => '<section data-key="' + e(cat) + '"><h2>' + e(cat) + '</h2><div class="lista">' + list.map(p => '<button type="button" class="linha toque' + (p.active ? '' : ' pausado') + '" data-key="' + p.id + '" data-act="product" data-id="' + p.id + '">' + figure(p) + '<div><b>' + e(p.name) + '</b><small>' + e([p.description, p.kitchen ? '' : 'Não passa pela cozinha'].filter(Boolean).join('. ')) + '</small></div>' + (p.active ? '' : '<span class="selo atento">Pausado</span>') + money(p.price) + '</button>').join('') + '</div></section>').join('');
 }
 
 /* ---------- Relatórios ---------- */
@@ -113,7 +113,7 @@ const plot = (name, cls = '') => '<div class="grafico ' + cls + '" data-chart="'
 const panel = (title, sub, body, cls = '', side = '') => '<section class="painel ' + cls + '"><header><div><h2>' + e(title) + '</h2>' + (sub ? '<p>' + e(sub) + '</p>' : '') + '</div>' + side + '</header>' + body + '</section>';
 const legend = parts => '<ul class="legenda">' + parts.map(p => '<li><i style="background:' + p.color + '"></i><span>' + e(p.name) + '</span><b>' + p.share + '%</b></li>').join('') + '</ul>';
 const shares = parts => { const sum = parts.reduce((n, p) => n + p.value, 0); return parts.map(p => ({...p, share: sum ? Math.round(p.value / sum * 100) : 0})); };
-const bars = (list, value, label, sub) => { const max = Math.max(...list.map(value)); return '<ol class="ranking">' + list.map(x => '<li data-key="' + e(x.name) + '"><div><b>' + (x.icon ? '<span aria-hidden="true">' + e(x.icon) + '</span> ' : '') + e(x.name) + '</b><span>' + e(label(x)) + '</span></div><i style="width:' + Math.max(1, value(x) / max * 100) + '%"></i>' + (sub ? '<small>' + e(sub(x)) + '</small>' : '') + '</li>').join('') + '</ol>'; };
+const bars = (list, value, label, sub) => { const max = Math.max(...list.map(value)); return '<ol class="ranking">' + list.map(x => '<li data-key="' + e(x.name) + '"><div><b>' + (x.photo ? figure(x) : x.icon ? '<span aria-hidden="true">' + e(x.icon) + '</span> ' : '') + e(x.name) + '</b><span>' + e(label(x)) + '</span></div><i style="width:' + Math.max(1, value(x) / max * 100) + '%"></i>' + (sub ? '<small>' + e(sub(x)) + '</small>' : '') + '</li>').join('') + '</ol>'; };
 const none = text => '<p class="fraco">' + e(text) + '</p>';
 export const orderOf = shop => [...new Set(shop.products.map(p => p.category))];
 

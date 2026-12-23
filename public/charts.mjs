@@ -1,5 +1,5 @@
 // Gráficos em SVG, desenhados na largura real da tela. Sem biblioteca externa.
-import {e, brl} from './format.mjs';
+import {e, brl, photoUrl} from './format.mjs';
 import {weekdayOf} from './bi.mjs';
 
 export const palette = ['#e2592c', '#2e8fe0', '#1f9d74', '#e6c04a'], OTHER = '#84918c';
@@ -82,7 +82,7 @@ export function bubbles(r, w, {order} = {}) {
   return svg(w, h, 'Produtos por faturamento', spots.map(({p, rad, x, y}, i) => {
     const name = rad > 36 ? wrap(p.name, Math.floor(rad * 1.72 / 6.6)) : [], n = name.length, from = y + rad * (n > 1 ? .08 : .2);
     return '<g class="bolha" tabindex="0" style="--cor:' + colorOf(order, p.category) + ';--d:' + i * 35 + 'ms"' + tip(brl(p.value), p.name, p.qty + ' vendidos, ' + Math.round(p.value / sum * 100) + '% do total', p.category) + '><circle cx="' + r1(x) + '" cy="' + r1(y) + '" r="' + r1(rad) + '"/>'
-      + (p.icon ? text(x, y + (n ? -rad * (n > 1 ? .26 : .2) : rad * .28), p.icon, 'text-anchor="middle" style="font-size:' + r1(n ? rad * .46 : rad * .8) + 'px"') : '') + (n ? name.map((line, q) => text(x, from + q * 14, line, 'class="nome" text-anchor="middle"')).join('') + text(x, from + n * 14 + 2, short(p.value), 'class="forte" text-anchor="middle"') : '') + '</g>';
+      + (p.photo ? '<clipPath id="recorte-' + i + '"><circle cx="' + r1(x) + '" cy="' + r1(y) + '" r="' + r1(rad - 1) + '"/></clipPath><image href="' + e(photoUrl(p.photo)) + '" x="' + r1(x - rad) + '" y="' + r1(y - rad) + '" width="' + r1(rad * 2) + '" height="' + r1(rad * 2) + '" preserveAspectRatio="xMidYMid slice" clip-path="url(#recorte-' + i + ')"/><circle class="aro' + (n ? ' sombra' : '') + '" cx="' + r1(x) + '" cy="' + r1(y) + '" r="' + r1(rad) + '"/>' : p.icon ? text(x, y + (n ? -rad * (n > 1 ? .26 : .2) : rad * .28), p.icon, 'text-anchor="middle" style="font-size:' + r1(n ? rad * .46 : rad * .8) + 'px"') : '') + (n ? name.map((line, q) => text(x, from + q * 14, line, 'class="nome" text-anchor="middle"')).join('') + text(x, from + n * 14 + 2, short(p.value), 'class="forte" text-anchor="middle"') : '') + '</g>';
   }).join(''));
 }
 

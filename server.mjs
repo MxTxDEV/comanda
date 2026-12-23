@@ -6,7 +6,7 @@ import {readdirSync, readFileSync} from 'node:fs';
 import {extname, join} from 'node:path';
 import {newShop, apply, guestView, shopView, report, period, can, uid, Aviso} from './public/core.mjs';
 import {insights, previous} from './public/bi.mjs';
-import {query, one, tx, init, end, getShop, insertShop, saveShop, syncLink, checksSince, previousOp, recordOp, cleanup} from './lib/db.mjs';
+import {query, one, tx, init, end, getShop, insertShop, saveShop, syncLink, checksSince, previousOp, recordOp, cleanup, imageType, addPhoto, getPhoto, hasPhoto, countPhotos, dropPhoto} from './lib/db.mjs';
 import * as live from './lib/live.mjs';
 import * as wa from './lib/whatsapp.mjs';
 
@@ -59,10 +59,15 @@ function countAttempt(key) { const x = attempts.get(key); if (x && x.until > Dat
 
 /* ---------- Respostas e arquivos ---------- */
 const reply = (res, status, obj) => { res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'}); res.end(JSON.stringify(obj)); };
-async function body(req) {
+async function bytes(req, limit, message) {
   const chunks = []; let size = 0;
-  for await (const c of req) { size += c.length; if (size > 65536) throw new Aviso('Pedido grande demais.'); chunks.push(c); }
-  const raw = Buffer.concat(chunks).toString() || '{}';
+  // Um pouco acima do limite, lê até o fim sem guardar, para a resposta chegar inteira; muito acima, corta.
+  for await (const c of req) { size += c.length; if (size <= limit) chunks.push(c); else if (size > limit * 10) break; }
+  if (size > limit) throw new Aviso(message);
+  return Buffer.concat(chunks);
+}
+async function body(req) {
+  const raw = (await bytes(req, 65536, 'Pedido grande demais.')).toString() || '{}';
   if (raw.includes('\\u0000')) throw new Aviso('Pedido inválido.'); // o PostgreSQL não guarda esse caractere
   let parsed; try { parsed = JSON.parse(raw); } catch { throw new Aviso('Pedido inválido.'); }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Aviso('Pedido inválido.');
@@ -125,6 +130,13 @@ const server = http.createServer(async (req, res) => {
     if (!p.startsWith('/api/')) {
       if (!get && req.method !== 'HEAD') return reply(res, 405, {error: 'Método inválido.'});
       if (/^\/c\/[-a-f0-9]{36}$/.test(p)) return sendFile(req, res, guestIndex);
+      const photo = p.match(/^\/foto\/([-a-f0-9]{36})$/)?.[1];
+      if (photo) {
+        const f = await getPhoto(photo); if (!f) return reply(res, 404, {error: 'Foto não encontrada.'});
+        // O endereço muda quando a foto muda, então o aparelho pode guardar para sempre.
+        res.writeHead(200, {'Content-Type': f.type, 'Content-Length': f.data.length, 'Cache-Control': 'public, max-age=31536000, immutable'});
+        return res.end(req.method === 'HEAD' ? undefined : f.data);
+      }
       const f = files.get(p === '/' ? '/index.html' : p);
       return f ? sendFile(req, res, f) : reply(res, 404, {error: 'Não encontrado.'});
     }
@@ -147,7 +159,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST') {
       const expected = publicOrigin || (insecure ? 'http' : 'https') + '://' + req.headers.host;
       if (req.headers.origin !== expected) return reply(res, 403, {error: 'Endereço não autorizado. Confira PUBLIC_ORIGIN.'});
-      if (!String(req.headers['content-type']).startsWith('application/json')) return reply(res, 415, {error: 'Pedido inválido.'});
+      if (!String(req.headers['content-type']).startsWith(p === '/api/photo' ? 'image/' : 'application/json')) return reply(res, 415, {error: 'Pedido inválido.'});
     }
     if (p === '/api/login' && req.method === 'POST') {
       const a = await body(req), mail = email(a.email), ip = clientIp(req), byIp = 'ip ' + ip, byUser = 'usuario ' + ip + ' ' + mail;
@@ -179,6 +191,15 @@ const server = http.createServer(async (req, res) => {
       return reply(res, 404, {error: 'Não encontrado.'});
     }
     if (req.method !== 'POST') return reply(res, 405, {error: 'Método inválido.'});
+    if (p === '/api/photo') {
+      if (!can(role, 'product')) return reply(res, 403, {error: 'Sem permissão.'});
+      await ownShop();
+      const data = await bytes(req, 1500000, 'Foto grande demais. Escolha outra.'), type = imageType(data);
+      if (!type) throw new Aviso('Formato não aceito. Use uma foto em JPG, PNG ou WebP.');
+      if (await countPhotos(shopId) >= 1000) throw new Aviso('Limite de fotos da loja atingido.');
+      const id = uid(); await addPhoto(id, shopId, type, data);
+      return reply(res, 200, {photo: id});
+    }
     const a = await body(req);
 
     if (p === '/api/logout') {
@@ -279,8 +300,10 @@ const server = http.createServer(async (req, res) => {
       const done = await tx(async () => {
         const s = await ownShop(true), repeated = await previousOp(a.op);
         if (repeated) return {check: repeated.check_id};
-        const before = s.checks.find(c => c.id === a.check), token = before?.token;
+        const before = s.checks.find(c => c.id === a.check), token = before?.token, oldPhoto = a.type === 'product' && s.products.find(p => p.id === a.id)?.photo;
+        if (a.type === 'product' && a.photo && !await hasPhoto(String(a.photo), shopId)) throw new Aviso('A foto não foi recebida. Escolha de novo.');
         apply(s, a, role, actorOf(u));
+        if (oldPhoto && s.products.find(p => p.id === a.id).photo !== oldPhoto) await dropPhoto(oldPhoto, shopId);
         const c = s.checks.find(c => c.id === a.check);
         if (c) {
           await syncLink(s, c);
