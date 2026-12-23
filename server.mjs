@@ -308,7 +308,7 @@ const server = http.createServer(async (req, res) => {
         if (c) {
           await syncLink(s, c);
           if (c.status !== 'aberta') await wa.cancelPending(c.id);
-          else if (a.type === 'open' ? s.settings.waAuto : a.type === 'contact' && (c.token !== token || !(await wa.lastMessages(shopId))[c.id])) await wa.enqueue(s, c, req.headers.origin);
+          else if (['open', 'deliveryOpen'].includes(a.type) ? s.settings.waAuto : ['contact', 'deliveryEdit'].includes(a.type) && (c.token !== token || !(await wa.lastMessages(shopId))[c.id])) await wa.enqueue(s, c, req.headers.origin);
           if (a.type === 'contact' && !c.phone) await wa.cancelPending(c.id);
         }
         await saveShop(s);

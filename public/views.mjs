@@ -1,5 +1,5 @@
 // Telas do sistema. Cada função recebe `ctx` (dados + estado da tela) e devolve HTML.
-import {total, paid, due, liveLines, methods, nextStage, canStage, can, tableName, openChecks, formatPhone} from './core.mjs';
+import {total, paid, due, liveLines, methods, nextStage, canStage, can, tableName, openChecks, formatPhone, isDelivery, openDeliveries, deliveryStep, deliveryStepNames, addressText} from './core.mjs';
 import {e, brl, dateTime, time, ago, minutes, plural, stages, roleNames, icon, btn, empty, piece, skewer, logo, field, check, figure} from './ui.mjs';
 import {palette, metrics, spark, categoryParts, dayLabel} from './charts.mjs';
 
@@ -19,10 +19,10 @@ function need(c) {
   return due(c) ? ['Tudo entregue', 'entregue'] : ['Paga, pode fechar', 'entregue'];
 }
 export function salao(ctx) {
-  const s = ctx.shop, open = openChecks(s), free = s.tables.filter(t => !open.some(c => c.table === t.id));
+  const s = ctx.shop, open = openChecks(s).filter(c => !isDelivery(c)), free = s.tables.filter(t => !open.some(c => c.table === t.id));
   const lines = open.flatMap(liveLines), numbers = [['Comandas abertas', open.length], ['A receber', brl(open.reduce((n, c) => n + due(c), 0))], ['Na cozinha', lines.filter(l => ['pendente', 'preparando'].includes(l.status)).length]];
   if (s.week) numbers.push(['Recebido hoje', brl(s.week.days.at(-1)?.value || 0)]);
-  const closed = s.checks.filter(c => c.status === 'fechada');
+  const closed = s.checks.filter(c => c.status === 'fechada' && !isDelivery(c));
   return head('Salão', ctx.can('open') ? btn('Abrir comanda', 'open', {ic: 'mais', cls: 'principal'}) : '') + figures(numbers)
     + (open.length ? '<section class="comandas">' + open.map(c => { const [text, tone] = need(c); return '<button type="button" class="mesa" data-key="' + c.id + '" data-act="check" data-id="' + c.id + '"><span class="mesa-topo"><b>' + e(tableName(s, c)) + '</b>' + money(due(c)) + '</span><span class="mesa-quem">' + e(c.name || 'Comanda ' + c.number) + '<time>' + ago(c.openedAt) + '</time></span>' + skewer(c.lines) + '<span class="mesa-estado ' + tone + '">' + e(text) + '</span></button>'; }).join('') + '</section>'
       : empty('Nenhuma comanda aberta. Toque em uma mesa livre para começar.'))
@@ -36,39 +36,101 @@ function whatsappRow(ctx, c) {
   if (!ctx.can('contact')) return '';
   const m = c.wa, bad = m?.status === 'falhou' || (m?.error && m.status === 'fila');
   const text = !c.phone ? 'O cliente acompanha a conta pelo celular' : bad ? m.error : m ? waText[m.status] + (m.status === 'enviado' ? ' às ' + time(m.at) : '') : 'Link ainda não enviado';
-  return '<div class="zap' + (bad ? ' ruim' : '') + '">' + icon('zap') + '<div><b>' + e(c.phone ? formatPhone(c.phone) : 'WhatsApp do cliente') + '</b><small>' + e(text) + '</small></div>' + (c.phone ? btn('Enviar', 'sendLink', {id: c.id, cls: 'leve'}) + btn('Editar', 'contact', {id: c.id, cls: 'leve'}) : btn('Adicionar', 'contact', {id: c.id, cls: 'leve'})) + '</div>';
+  return '<div class="zap' + (bad ? ' ruim' : '') + '">' + icon('zap') + '<div><b>' + e(c.phone ? formatPhone(c.phone) : 'WhatsApp do cliente') + '</b><small>' + e(text) + '</small></div>' + (c.phone ? btn('Enviar', 'sendLink', {id: c.id, cls: 'leve'}) + (isDelivery(c) ? '' : btn('Editar', 'contact', {id: c.id, cls: 'leve'})) : btn('Adicionar', 'contact', {id: c.id, cls: 'leve'})) + '</div>';
 }
 export const draftTotal = items => items.reduce((n, i) => n + i.qty * i.price, 0);
 export const draftCount = items => items.reduce((n, i) => n + i.qty, 0);
 function draftBox(items) {
   if (!items.length) return '';
-  return '<section class="pedido"><h2>Novo pedido</h2>' + items.map(i => '<div class="pedido-item" data-key="' + i.product + '"><div class="linha"><div><b>' + e(i.name) + '</b><small>' + brl(i.price * i.qty) + '</small></div><div class="passo">' + btn('', 'less', {id: i.product, ic: i.qty > 1 ? 'menos' : 'lixo', cls: 'so-icone', aria: 'Tirar um ' + i.name}) + '<output>' + i.qty + '</output>' + btn('', 'more', {id: i.product, ic: 'mais', cls: 'so-icone', aria: 'Mais um ' + i.name}) + '</div></div><input data-note="' + i.product + '" value="' + e(i.note) + '" maxlength="250" placeholder="Observação, ex.: sem sal" aria-label="Observação de ' + e(i.name) + '"></div>').join('')
+  return '<section class="pedido"><h2>Novo pedido</h2>' + items.map(i => '<div class="pedido-item" data-key="' + e(i.key) + '"><div class="linha"><div><b>' + e(i.name) + '</b><small>' + brl(i.price * i.qty) + '</small></div><div class="passo">' + btn('', 'less', {id: i.key, ic: i.qty > 1 ? 'menos' : 'lixo', cls: 'so-icone', aria: 'Tirar um ' + i.name}) + '<output>' + i.qty + '</output>' + btn('', 'more', {id: i.key, ic: 'mais', cls: 'so-icone', aria: 'Mais um ' + i.name}) + '</div></div><input data-note="' + e(i.key) + '" value="' + e(i.note) + '" maxlength="250" placeholder="Observação, ex.: sem sal" aria-label="Observação de ' + e(i.name) + '"></div>').join('')
     + '<button type="button" class="btn principal largo" data-act="sendDraft"><span>Lançar ' + plural(draftCount(items), 'item', 'itens') + '</span>' + money(draftTotal(items)) + '</button></section>';
 }
 const verbs = {preparando: 'Iniciar', pronto: 'Pronto', entregue: 'Entregar'};
 export function comanda(ctx, c) {
-  const s = ctx.shop, open = c.status === 'aberta', adding = open && ctx.can('add'), lines = c.lines, balance = due(c), items = ctx.draft, ready = lines.filter(l => l.status === 'pronto').length;
+  const s = ctx.shop, open = c.status === 'aberta', delivery = isDelivery(c), adding = open && ctx.can('add') && !c.outAt, lines = c.lines, balance = due(c), items = ctx.draft, ready = lines.filter(l => l.status === 'pronto').length;
   const products = s.products.filter(p => p.active), cats = ['Todos', ...new Set(products.map(p => p.category))], plain = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const found = products.filter(p => (ctx.category === 'Todos' || p.category === ctx.category) && plain(p.name).includes(plain(ctx.query)));
   const menu = !adding ? '' : '<section class="cardapio"><label class="busca">' + icon('busca') + '<input id="search" type="search" value="' + e(ctx.query) + '" placeholder="Buscar no cardápio" aria-label="Buscar no cardápio"></label>' + tabs(cats.map(x => [x, x]), ctx.category, 'category')
-    + (found.length ? '<div class="produtos' + (products.some(p => p.photo) ? ' com-fotos' : '') + '">' + found.map(p => { const q = items.find(i => i.product === p.id)?.qty; return '<button type="button" class="produto' + (q ? ' marcado' : '') + '" data-key="' + p.id + '" data-act="more" data-id="' + p.id + '">' + figure(p, 'capa') + '<b>' + e(p.name) + '</b>' + money(p.price) + (q ? '<span class="conta" aria-label="' + q + ' no pedido">' + q + '</span>' : '') + '</button>'; }).join('') + '</div>' : empty('Nenhum produto com esse nome.'))
+    + (found.length ? '<div class="produtos' + (products.some(p => p.photo) ? ' com-fotos' : '') + '">' + found.map(p => { const q = items.filter(i => i.product === p.id).reduce((n, i) => n + i.qty, 0), kinds = p.options?.filter(o => o.active).length; return '<button type="button" class="produto' + (q ? ' marcado' : '') + '" data-key="' + p.id + '" data-act="more" data-id="' + p.id + '">' + figure(p, 'capa') + '<b>' + e(p.name) + '</b>' + (kinds ? '<small class="fraco">' + plural(kinds, 'opção', 'opções') + ', a partir de</small>' : '') + money(p.price) + (q ? '<span class="conta" aria-label="' + q + ' no pedido">' + q + '</span>' : '') + '</button>'; }).join('') + '</div>' : empty('Nenhum produto com esse nome.'))
     + (items.length ? '<button type="button" class="btn principal barra" data-act="pane" data-id="conta"><span>Revisar ' + plural(draftCount(items), 'item', 'itens') + '</span>' + money(draftTotal(items)) + '</button>' : '') + '</section>';
   const list = lines.length ? '<ul class="itens">' + lines.map(l => {
-    const to = nextStage[l.status], step = open && to && canStage(ctx.role, l.status, to) ? btn(verbs[to], 'stage', {id: c.id + '|' + l.id, cls: 'leve'}) : '';
+    const to = nextStage[l.status], step = open && to && !(delivery && to === 'entregue') && canStage(ctx.role, l.status, to) ? btn(verbs[to], 'stage', {id: c.id + '|' + l.id, cls: 'leve'}) : '';
     return '<li class="' + l.status + '" data-key="' + l.id + '">' + piece(l.status) + '<div><b>' + l.qty + '× ' + e(l.name) + '</b><small>' + stages[l.status] + (l.note ? ', ' + e(l.note) : '') + (l.reason ? ': ' + e(l.reason) : '') + '</small></div>' + '<div class="preco">' + money(l.qty * l.price) + step + '</div>' + (open && ctx.can('cancelLine') && l.status !== 'cancelado' ? btn('', 'cancelLine', {id: l.id, ic: 'lixo', cls: 'so-icone', aria: 'Cancelar ' + l.name}) : '') + '</li>';
   }).join('') + '</ul>' : empty(open ? 'Nenhum item lançado ainda.' : 'Comanda sem itens.');
   const payments = c.payments.map(p => '<div class="linha fina' + (p.voided ? ' riscado' : '') + '" data-key="' + p.id + '"><div>' + e(p.method) + ' <span class="fraco">' + time(p.at) + '</span></div><div class="acoes">' + money(p.amount) + (open && !p.voided && ctx.can('voidPay') ? btn('', 'voidPay', {id: p.id, ic: 'lixo', cls: 'so-icone', aria: 'Cancelar pagamento'}) : '') + '</div></div>').join('');
-  const canClose = balance === 0 && liveLines(c).length > 0, blank = !liveLines(c).length && !paid(c);
-  const conta = '<section class="conta-painel">' + draftBox(items) + '<div class="papel">' + (open ? whatsappRow(ctx, c) : '') + (ready > 1 && ctx.can('deliver') ? btn('Entregar os ' + ready + ' prontos', 'deliver', {id: c.id, cls: 'largo pronto'}) : '') + list
-    + '<div class="soma"><div class="linha fina"><div>Total</div>' + money(total(c)) + '</div>' + payments + '<div class="linha saldo"><div>' + (open ? 'Falta pagar' : 'Pago') + '</div>' + money(open ? balance : paid(c)) + '</div></div>'
-    + (open && ctx.can('pay') ? '<div class="botoes">' + (balance > 0 ? btn('Receber', 'pay', {id: c.id, cls: 'principal'}) : '') + (blank ? '' : btn('Fechar comanda', 'close', {id: c.id, cls: canClose ? 'principal' : ''})) + '</div>' : '')
-    + '<div class="botoes extras">' + (open && ctx.can('move') ? btn('Trocar de mesa', 'move', {id: c.id, ic: 'mover', cls: 'leve'}) : '') + (lines.length ? btn('Imprimir', 'print', {ic: 'imprimir', cls: 'leve'}) : '') + (open && !ctx.live ? btn('Ver como cliente', 'preview', {id: c.token, ic: 'link', cls: 'leve'}) : '') + (open && blank && ctx.can('discard') ? btn('Descartar', 'discard', {id: c.id, ic: 'lixo', cls: 'leve'}) : '') + '</div></div></section>';
-  return head(tableName(s, c), '<span class="fraco">' + (c.name ? e(c.name) + ', ' : '') + 'nº ' + c.number + (open ? ', há ' + ago(c.openedAt).replace('agora', 'instantes') : ', fechada em ' + dateTime(c.closedAt)) + '</span>', btn('', 'back', {ic: 'voltar', cls: 'so-icone', aria: 'Voltar ao salão'}))
+  const canClose = balance === 0 && liveLines(c).length > 0 && (!delivery || !!c.deliveredAt), blank = !liveLines(c).length && !paid(c);
+  const conta = '<section class="conta-painel">' + draftBox(items) + '<div class="papel">' + (open ? whatsappRow(ctx, c) : '') + (delivery ? deliveryPanel(ctx, c) : '') + (!delivery && ready > 1 && ctx.can('deliver') ? btn('Entregar os ' + ready + ' prontos', 'deliver', {id: c.id, cls: 'largo pronto'}) : '') + list
+    + '<div class="soma">' + (delivery ? '<div class="linha fina"><div>Taxa de entrega</div>' + money(c.status === 'cancelada' ? 0 : c.fee || 0) + '</div>' : '') + '<div class="linha fina"><div>Total</div>' + money(total(c)) + '</div>' + payments + '<div class="linha saldo"><div>' + (open ? 'Falta pagar' : 'Pago') + '</div>' + money(open ? balance : paid(c)) + '</div></div>'
+    + (open && ctx.can('pay') ? '<div class="botoes">' + (balance > 0 ? btn('Receber', 'pay', {id: c.id, cls: 'principal'}) : '') + (blank || (delivery && !c.deliveredAt) ? '' : btn(delivery ? 'Fechar pedido' : 'Fechar comanda', 'close', {id: c.id, cls: canClose ? 'principal' : ''})) + '</div>' : '')
+    + '<div class="botoes extras">' + (open && !delivery && ctx.can('move') ? btn('Trocar de mesa', 'move', {id: c.id, ic: 'mover', cls: 'leve'}) : '') + (lines.length ? btn('Imprimir', 'print', {ic: 'imprimir', cls: 'leve'}) : '') + (open && !ctx.live ? btn('Ver como cliente', 'preview', {id: c.token, ic: 'link', cls: 'leve'}) : '') + (open && blank && ctx.can('discard') ? btn('Descartar', 'discard', {id: c.id, ic: 'lixo', cls: 'leve'}) : '') + (open && delivery && !blank && !c.deliveredAt && ctx.can('deliveryCancel') ? btn('Cancelar pedido', 'deliveryCancel', {id: c.id, ic: 'lixo', cls: 'leve'}) : '') + '</div></div></section>';
+  const when = open ? ', há ' + ago(c.openedAt).replace('agora', 'instantes') : c.status === 'cancelada' ? ', cancelado em ' + dateTime(c.closedAt) : (delivery ? ', concluído em ' : ', fechada em ') + dateTime(c.closedAt);
+  return head(tableName(s, c), '<span class="fraco">' + (delivery ? e(c.name || 'Cliente') : (c.name ? e(c.name) + ', ' : '') + 'nº ' + c.number) + when + '</span>', btn('', 'back', {ic: 'voltar', cls: 'so-icone', aria: delivery ? 'Voltar ao delivery' : 'Voltar ao salão'}))
     + (adding ? '<div class="so-celular">' + tabs([['conta', 'Comanda'], ['cardapio', 'Adicionar itens']], ctx.pane, 'pane') + '</div>' : '')
     + '<div class="comanda' + (adding ? ' ver-' + ctx.pane : ' so-conta') + '">' + menu + conta + '</div>' + receipt(s, c);
 }
 function receipt(s, c) {
+  if (isDelivery(c)) return deliverySlip(s, c);
   return '<div class="recibo"><h2>' + e(s.name) + '</h2><p>' + e(tableName(s, c)) + ', comanda ' + c.number + '<br>' + dateTime(c.closedAt || Date.now()) + '</p>' + liveLines(c).map(l => '<div><span>' + l.qty + '× ' + e(l.name) + '</span><span>' + brl(l.qty * l.price) + '</span></div>').join('') + '<hr><div><b>Total</b><b>' + brl(total(c)) + '</b></div>' + c.payments.filter(p => !p.voided).map(p => '<div><span>' + e(p.method) + '</span><span>' + brl(p.amount) + '</span></div>').join('') + (due(c) ? '<div><b>Falta pagar</b><b>' + brl(due(c)) + '</b></div>' : '') + '<p>Conferência de mesa. Não é documento fiscal.</p></div>';
+}
+
+/* ---------- Delivery ---------- */
+const stepOrder = ['recebido', 'preparando', 'pronto', 'saiu', 'entregue'];
+const mapsUrl = a => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([[a.street, a.number].filter(Boolean).join(', '), a.district].filter(Boolean).join(', '));
+/** Como o cliente disse que vai pagar, e quanto de troco o entregador leva. */
+function payText(c) {
+  const h = c.payHint || {}, rest = due(c);
+  if (!rest) return total(c) ? 'Já está pago' : '';
+  if (!h.method) return 'Receber ' + brl(rest) + ' na entrega';
+  if (h.method !== 'Dinheiro') return 'Receber ' + brl(rest) + (h.method === 'Pix' ? ' no Pix' : ' no cartão');
+  return 'Receber ' + brl(rest) + ' em dinheiro' + (h.changeFor > rest ? ', troco para ' + brl(h.changeFor) + ' (levar ' + brl(h.changeFor - rest) + ')' : '');
+}
+function deliveryPanel(ctx, c) {
+  const step = deliveryStep(c), a = c.address || {}, open = c.status === 'aberta', at = stepOrder.indexOf(step), editable = open && !c.deliveredAt;
+  const track = step === 'cancelado' ? '<p class="selo ruim">Cancelado' + (c.reason ? ': ' + e(c.reason) : '') + '</p>'
+    : '<ol class="etapas" aria-label="Etapa do pedido">' + stepOrder.map((k, i) => '<li class="' + (i < at ? 'feito' : i === at ? 'agora' : '') + '"' + (i === at ? ' aria-current="step"' : '') + '>' + e(deliveryStepNames[k]) + '</li>').join('') + '</ol>';
+  const where = a.street ? '<div class="linha"><div><b>' + e([a.street, a.number].filter(Boolean).join(', ')) + '</b><small>' + e([a.district, a.complement, a.reference && 'Ref.: ' + a.reference].filter(Boolean).join(' · ')) + '</small></div><div class="acoes"><a class="btn leve" href="' + e(mapsUrl(a)) + '" target="_blank" rel="noopener noreferrer">' + icon('mapa') + '<span>Mapa</span></a></div></div>'
+    : '<div class="linha"><div><b>' + e(a.district || 'Endereço não guardado') + '</b><small>O endereço completo sai do sistema quando o pedido é encerrado.</small></div></div>';
+  const who = '<div class="linha"><div><b>Entregador</b><small>' + e(c.courierName || (step === 'saiu' ? 'Sem entregador' : 'Escolhido na saída')) + '</small></div><div class="acoes">' + (editable && ctx.can('courierSet') && ctx.shop.couriers.some(x => x.active !== false) ? btn(c.courierName ? 'Trocar' : 'Escolher', 'courierSet', {id: c.id, cls: 'leve'}) : '') + '</div></div>';
+  const pay = payText(c), next = !open ? ''
+    : step === 'pronto' && ctx.can('dispatch') ? btn('Saiu para entrega', 'dispatch', {id: c.id, cls: 'principal largo'})
+    : step === 'saiu' && ctx.can('deliveryDone') ? '<div class="botoes">' + btn('Entregue ao cliente', 'deliveryDone', {id: c.id, cls: 'principal'}) + btn('Voltou para a loja', 'deliveryBack', {id: c.id}) + '</div>'
+    : step === 'entregue' ? '<p class="fraco">Entregue às ' + time(c.deliveredAt) + '. Receba o valor para fechar o pedido.</p>'
+    : '<p class="fraco">' + (liveLines(c).length ? 'Sai para entrega quando a cozinha marcar tudo como pronto.' : 'Lance os itens do pedido.') + '</p>';
+  return '<div class="entrega">' + track + where + who + (pay ? '<div class="linha"><div><b>Pagamento</b><small>' + e(pay) + '</small></div></div>' : '') + next
+    + (editable && ctx.can('deliveryEdit') ? btn('Editar cliente, endereço e taxa', 'deliveryEdit', {id: c.id, cls: 'leve largo'}) : '') + '</div>';
+}
+function deliverySlip(s, c) {
+  const a = c.address || {}, rest = due(c);
+  return '<div class="recibo"><h2>' + e(s.name) + '</h2><p><b>' + e(tableName(s, c)) + '</b><br>' + dateTime(c.openedAt) + '</p><p><b>' + e(c.name) + '</b>' + (c.phone ? '<br>' + e(formatPhone(c.phone)) : '') + '<br>' + e(addressText(a)) + (a.reference ? '<br>Ref.: ' + e(a.reference) : '') + '</p>'
+    + liveLines(c).map(l => '<div><span>' + l.qty + '× ' + e(l.name) + '</span><span>' + brl(l.qty * l.price) + '</span></div>' + (l.note ? '<p>' + e(l.note) + '</p>' : '')).join('')
+    + '<div><span>Taxa de entrega</span><span>' + brl(c.fee || 0) + '</span></div><hr><div><b>Total</b><b>' + brl(total(c)) + '</b></div>' + c.payments.filter(p => !p.voided).map(p => '<div><span>' + e(p.method) + '</span><span>' + brl(p.amount) + '</span></div>').join('')
+    + (rest ? '<div><b>Receber na entrega</b><b>' + brl(rest) + '</b></div>' : '') + '<p>' + e(payText(c)) + (c.courierName ? '<br>Entregador: ' + e(c.courierName) : '') + '</p><p>Não é documento fiscal.</p></div>';
+}
+const lanes = [['cozinha', 'Na cozinha', ['recebido', 'preparando']], ['pronto', 'Pronto para sair', ['pronto']], ['saiu', 'Na rua', ['saiu']], ['entregue', 'Falta receber', ['entregue']]];
+const laneEmpty = {cozinha: 'Nenhum pedido em preparo.', pronto: 'Nada esperando entregador.', saiu: 'Ninguém na rua agora.', entregue: 'Nenhum pagamento pendente.'};
+const laneTone = {recebido: '', preparando: 'preparando', pronto: 'pronto', saiu: 'entregue', entregue: 'pronto'};
+function deliveryCard(c) {
+  const step = deliveryStep(c), late = !['saiu', 'entregue'].includes(step) && minutes(c.openedAt) >= 45;
+  const text = step === 'entregue' ? 'Entregue, falta receber ' + brl(due(c)) : deliveryStepNames[step] + (c.courierName && step === 'saiu' ? ' com ' + c.courierName : '') + (!due(c) && total(c) ? ', pago' : '');
+  return '<button type="button" class="mesa' + (late ? ' atrasado' : '') + '" data-key="' + c.id + '" data-act="check" data-id="' + c.id + '"><span class="mesa-topo"><b>nº ' + c.number + '</b>' + money(total(c)) + '</span><span class="mesa-quem">' + e([c.name, c.address?.district].filter(Boolean).join(', ')) + '<time>' + ago(c.openedAt) + '</time></span>' + skewer(c.lines) + '<span class="mesa-estado ' + laneTone[step] + '">' + e(text) + '</span></button>';
+}
+export function delivery(ctx) {
+  const s = ctx.shop, owner = ctx.can('courier') && ctx.can('zone'), tab = owner ? ctx.deliveryTab : 'pedidos';
+  const top = head('Delivery', ctx.can('deliveryOpen') ? btn('Novo pedido', 'deliveryOpen', {ic: 'mais', cls: 'principal'}) : '') + (owner ? tabs([['pedidos', 'Pedidos'], ['entregadores', 'Entregadores'], ['bairros', 'Bairros e taxas']], tab, 'deliveryTab') : '');
+  if (tab === 'entregadores') {
+    const busy = id => openDeliveries(s).filter(c => c.courier === id && c.outAt).length;
+    return top + '<div class="estreito"><section class="bloco"><div class="linha"><h2>Quem entrega</h2>' + btn('Novo entregador', 'courierEdit', {ic: 'mais', cls: 'principal'}) + '</div>'
+      + (s.couriers.length ? '<div class="lista">' + s.couriers.map(x => '<div class="linha' + (x.active === false ? ' pausado' : '') + '" data-key="' + x.id + '"><div><b>' + e(x.name) + '</b><small>' + e([x.phone && formatPhone(x.phone), x.active === false ? 'Inativo' : busy(x.id) ? plural(busy(x.id), 'pedido na rua', 'pedidos na rua') : 'Livre'].filter(Boolean).join(', ')) + '</small></div><div class="acoes">' + btn('Editar', 'courierEdit', {id: x.id, cls: 'leve'}) + '</div></div>').join('') + '</div>' : '<p class="fraco">Cadastre quem faz as entregas. Na saída de cada pedido você escolhe o entregador, e os relatórios mostram quanto cada um levou.</p>') + '</section></div>';
+  }
+  if (tab === 'bairros') return top + '<div class="estreito"><section class="bloco"><div class="linha"><h2>Bairros e taxas</h2>' + btn('Novo bairro', 'zoneEdit', {ic: 'mais', cls: 'principal'}) + '</div>'
+    + (s.zones.length ? '<div class="lista">' + s.zones.slice().sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')).map(z => '<div class="linha' + (z.active === false ? ' pausado' : '') + '" data-key="' + z.id + '"><div><b>' + e(z.name) + '</b>' + (z.active === false ? '<small>Pausado: a taxa não entra sozinha</small>' : '') + '</div><div class="acoes">' + money(z.fee) + btn('Editar', 'zoneEdit', {id: z.id, cls: 'leve'}) + '</div></div>').join('') + '</div>' : '<p class="fraco">Cadastre os bairros que você atende. Ao digitar o bairro no pedido, a taxa entra sozinha, e dá para mudar na hora.</p>') + '</section></div>';
+  const open = openDeliveries(s), lane = k => open.filter(c => lanes.find(x => x[0] === k)[2].includes(deliveryStep(c))).sort((a, b) => a.openedAt.localeCompare(b.openedAt));
+  const done = s.checks.filter(c => isDelivery(c) && ['fechada', 'cancelada'].includes(c.status)).sort((a, b) => b.closedAt.localeCompare(a.closedAt)).slice(0, 10);
+  const tip = owner && !s.zones.length && !s.couriers.length ? '<p class="fraco dica">' + 'Dica: cadastre bairros e entregadores nas abas acima. A taxa entra sozinha no pedido e a saída já registra quem levou.' + '</p>' : '';
+  return top + figures([['Em andamento', open.length], ['Prontos para sair', lane('pronto').length], ['Na rua', lane('saiu').length], ['A receber', brl(open.reduce((n, c) => n + due(c), 0))]]) + tip
+    + (open.length ? '<div class="so-celular">' + tabs(lanes.map(([k, n]) => [k, n + ' (' + lane(k).length + ')']), ctx.deliveryLane, 'deliveryLane') + '</div><div class="rota ver-' + ctx.deliveryLane + '">' + lanes.map(([k, n]) => { const list = lane(k); return '<section class="coluna ' + k + '"><h2>' + e(n) + '<span>' + list.length + '</span></h2>' + (list.length ? list.map(deliveryCard).join('') : '<p class="fraco">' + laneEmpty[k] + '</p>') + '</section>'; }).join('') + '</div>'
+      : empty('Nenhum pedido de delivery em andamento. Quando o cliente ligar ou mandar mensagem, toque em “Novo pedido”.'))
+    + (done.length ? '<section><h2>Últimos concluídos</h2><div class="lista">' + done.map(c => row('nº ' + c.number + ' ' + e(c.name || ''), e([c.address?.district, dateTime(c.closedAt)].filter(Boolean).join(', ')), (c.status === 'cancelada' ? '<span class="selo ruim">Cancelado</span>' : money(total(c))) + btn('Ver', 'check', {id: c.id, cls: 'leve'}), c.id)).join('') + '</div></section>' : '');
 }
 
 /* ---------- Cozinha ---------- */
@@ -78,7 +140,7 @@ export function cozinha(ctx) {
     + '<div class="so-celular">' + tabs(cols.map(([st, x]) => [st, stages[st] + ' (' + x.length + ')']), ctx.stage, 'kitchenTab') + '</div>'
     + '<div class="quadro ver-' + ctx.stage + '">' + cols.map(([st, x]) => '<section class="coluna ' + st + '"><h2>' + piece(st) + stages[st] + '<span>' + x.length + '</span></h2>' + (x.length ? x.map(({c, l}) => {
       const m = minutes(l.createdAt), late = st !== 'pronto' && m >= 15;
-      return '<article class="ficha' + (late ? ' atrasado' : '') + '" data-key="' + l.id + '"><header><b>' + e(tableName(ctx.shop, c)) + '</b><time>' + ago(l.createdAt) + '</time></header><h3>' + l.qty + '× ' + e(l.name) + '</h3>' + (l.note ? '<p>' + e(l.note) + '</p>' : '') + btn({pendente: 'Iniciar preparo', preparando: 'Marcar pronto', pronto: 'Marcar entregue'}[st], 'stage', {id: c.id + '|' + l.id, cls: st === 'preparando' ? 'principal largo' : 'largo'}) + '</article>';
+      return '<article class="ficha' + (late ? ' atrasado' : '') + '" data-key="' + l.id + '"><header><b>' + e(tableName(ctx.shop, c)) + '</b><time>' + ago(l.createdAt) + '</time></header><h3>' + l.qty + '× ' + e(l.name) + '</h3>' + (l.note ? '<p>' + e(l.note) + '</p>' : '') + (st === 'pronto' && isDelivery(c) ? '<span class="selo atento">Aguardando o entregador</span>' : btn({pendente: 'Iniciar preparo', preparando: 'Marcar pronto', pronto: 'Marcar entregue'}[st], 'stage', {id: c.id + '|' + l.id, cls: st === 'preparando' ? 'principal largo' : 'largo'})) + '</article>';
     }).join('') : '<p class="fraco">' + {pendente: 'Nenhum pedido esperando.', preparando: 'Nada na brasa agora.', pronto: 'Nada esperando para sair.'}[st] + '</p>') + '</section>').join('') + '</div>';
 }
 
@@ -97,7 +159,7 @@ export function caixa(ctx) {
 /* ---------- Cardápio ---------- */
 export function cardapio(ctx) {
   const groups = Map.groupBy ? Map.groupBy(ctx.shop.products, p => p.category) : ctx.shop.products.reduce((m, p) => m.set(p.category, [...m.get(p.category) || [], p]), new Map());
-  return head('Cardápio', btn('Novo produto', 'product', {ic: 'mais', cls: 'principal'})) + [...groups].map(([cat, list]) => '<section data-key="' + e(cat) + '"><h2>' + e(cat) + '</h2><div class="lista">' + list.map(p => '<button type="button" class="linha toque' + (p.active ? '' : ' pausado') + '" data-key="' + p.id + '" data-act="product" data-id="' + p.id + '">' + figure(p) + '<div><b>' + e(p.name) + '</b><small>' + e([p.description, p.kitchen ? '' : 'Não passa pela cozinha'].filter(Boolean).join('. ')) + '</small></div>' + (p.active ? '' : '<span class="selo atento">Pausado</span>') + money(p.price) + '</button>').join('') + '</div></section>').join('');
+  return head('Cardápio', btn('Novo produto', 'product', {ic: 'mais', cls: 'principal'})) + [...groups].map(([cat, list]) => '<section data-key="' + e(cat) + '"><h2>' + e(cat) + '</h2><div class="lista">' + list.map(p => '<button type="button" class="linha toque' + (p.active ? '' : ' pausado') + '" data-key="' + p.id + '" data-act="product" data-id="' + p.id + '">' + figure(p) + '<div><b>' + e(p.name) + '</b><small>' + e([p.options?.length ? p.options.map(o => o.name + ' ' + brl(o.price) + (o.active ? '' : ' (acabou)')).join(' · ') : '', p.description, p.kitchen ? '' : 'Não passa pela cozinha'].filter(Boolean).join('. ')) + '</small></div>' + (p.active ? '' : '<span class="selo atento">Pausado</span>') + (p.options?.length ? '<span class="fraco">a partir de</span>' : '') + money(p.price) + '</button>').join('') + '</div></section>').join('');
 }
 
 /* ---------- Relatórios ---------- */
@@ -142,11 +204,18 @@ export function relatorios(ctx) {
     + '</div>'
     + panel('Tempo de cozinha', 'Do pedido até ficar pronto', r.kitchen.length ? bars(r.kitchen.slice(0, 8), x => x.minutes, x => String(x.minutes).replace('.', ',') + ' min', x => plural(x.n, 'pedido', 'pedidos')) : none('Começa a contar com os próximos itens marcados como prontos.'), 'c4 tempo')
     + panel('Mesas que mais vendem', '', r.tables.length ? bars(r.tables.slice(0, 6), t => t.value, t => brl(t.value), t => plural(t.closed, 'comanda', 'comandas') + ', ' + stay(t.stay) + ' em média') : none('Aparece quando houver comandas fechadas.'), 'largas')
+    + deliveryReport(r.delivery, stay)
     + table + '</div></div>';
+}
+function deliveryReport(d, stay) {
+  if (!d || (!d.orders && !d.cancelled)) return '';
+  return panel('Delivery', 'Pedidos entregues e pagos no período', figures([['Pedidos', d.orders], ['Taxas de entrega', brl(d.fees)], ['Do pedido à entrega', d.orders ? stay(d.minutes) : '0 min'], ['Cancelados', d.cancelled]])
+    + '<div class="duas">' + (d.districts.length ? '<div><h3>Bairros</h3>' + bars(d.districts.slice(0, 6), x => x.value, x => brl(x.value), x => plural(x.closed, 'pedido', 'pedidos') + ', ' + brl(x.fees) + ' em taxas') + '</div>' : '')
+    + (d.couriers.length ? '<div><h3>Entregadores</h3>' + bars(d.couriers.slice(0, 6), x => x.closed, x => plural(x.closed, 'entrega', 'entregas'), x => brl(x.fees) + ' em taxas') + '</div>' : '') + '</div>', 'largas entregas-bi');
 }
 
 /* ---------- Ajustes ---------- */
-const auditNames = {open: 'Abriu comanda', add: 'Lançou itens', stage: 'Mudou etapa', deliver: 'Entregou itens', cancelLine: 'Cancelou item', contact: 'Alterou cliente', move: 'Trocou de mesa', discard: 'Descartou comanda', pay: 'Recebeu', voidPay: 'Cancelou pagamento', close: 'Fechou comanda', product: 'Salvou produto', table: 'Criou mesa', tableEdit: 'Renomeou mesa', tableRemove: 'Removeu mesa', shiftOpen: 'Abriu o caixa', shiftClose: 'Fechou o caixa', movement: 'Movimentou o caixa', rename: 'Mudou o nome da loja', settings: 'Alterou o WhatsApp', usuario_criado: 'Criou usuário', usuario_desativado: 'Desativou usuário', usuario_ativado: 'Reativou usuário', senha_redefinida: 'Redefiniu senha', super_criado: 'Criou Super Admin', super_desativado: 'Desativou Super Admin', super_ativado: 'Reativou Super Admin', super_senha: 'Redefiniu senha de Super Admin', empresa_criada: 'Empresa criada', empresa_suspensa: 'Empresa suspensa', empresa_ativada: 'Empresa ativada', entrada_suporte: 'Entrou como suporte', saida_suporte: 'Saiu do suporte', equipe_alterada: 'Alterou a equipe'};
+const auditNames = {open: 'Abriu comanda', add: 'Lançou itens', stage: 'Mudou etapa', deliver: 'Entregou itens', cancelLine: 'Cancelou item', contact: 'Alterou cliente', move: 'Trocou de mesa', discard: 'Descartou comanda', pay: 'Recebeu', voidPay: 'Cancelou pagamento', close: 'Fechou comanda', product: 'Salvou produto', table: 'Criou mesa', tableEdit: 'Renomeou mesa', tableRemove: 'Removeu mesa', shiftOpen: 'Abriu o caixa', shiftClose: 'Fechou o caixa', movement: 'Movimentou o caixa', rename: 'Mudou o nome da loja', settings: 'Alterou o WhatsApp', deliveryOpen: 'Abriu delivery', deliveryEdit: 'Alterou delivery', dispatch: 'Saiu para entrega', courierSet: 'Trocou entregador', deliveryBack: 'Delivery voltou à loja', deliveryDone: 'Entregou delivery', deliveryCancel: 'Cancelou delivery', courier: 'Salvou entregador', zone: 'Salvou bairro', usuario_criado: 'Criou usuário', usuario_desativado: 'Desativou usuário', usuario_ativado: 'Reativou usuário', senha_redefinida: 'Redefiniu senha', super_criado: 'Criou Super Admin', super_desativado: 'Desativou Super Admin', super_ativado: 'Reativou Super Admin', super_senha: 'Redefiniu senha de Super Admin', empresa_criada: 'Empresa criada', empresa_suspensa: 'Empresa suspensa', empresa_ativada: 'Empresa ativada', entrada_suporte: 'Entrou como suporte', saida_suporte: 'Saiu do suporte', equipe_alterada: 'Alterou a equipe'};
 export const auditName = t => auditNames[t] || t;
 export function ajustes(ctx) {
   const owner = ctx.shop && ctx.role === 'owner', list = [...(owner ? [['whatsapp', 'WhatsApp'], ['equipe', 'Equipe'], ['mesas', 'Mesas e loja'], ['historico', 'Histórico']] : []), ['conta', 'Conta']], tab = list.some(([k]) => k === ctx.settingsTab) ? ctx.settingsTab : list[0][0], s = ctx.shop;
@@ -156,7 +225,7 @@ export function ajustes(ctx) {
       const conn = !ctx.live ? '<p>Na demonstração o envio é manual: ao abrir a comanda, o botão abre o seu WhatsApp com a mensagem pronta. No sistema instalado, o link sai sozinho pelo número da loja.</p>'
         : !ctx.whatsapp ? '<p>O envio automático precisa das variáveis EVOLUTION_API_URL e EVOLUTION_API_KEY no servidor. Enquanto isso, o botão “Enviar” abre o WhatsApp do aparelho com a mensagem pronta.</p>'
         : '<div class="linha"><div><b>' + (!w ? 'Verificando conexão…' : on ? 'Número conectado' : w.state === 'connecting' ? 'Aguardando leitura do QR code' : w.state === 'erro' ? 'Sem conexão com o servidor' : 'Nenhum número conectado') + '</b><small>' + e(on ? formatPhone(w.number) || 'Pronto para enviar' : w?.error || 'Conecte o WhatsApp da loja para o link sair sozinho') + '</small></div><div class="acoes">' + (on ? btn('Desconectar', 'waOff') : w ? btn('Conectar por QR code', 'waOn', {cls: 'principal'}) : '') + '</div></div>';
-      return '<section class="bloco">' + conn + '</section><section class="bloco"><h2>Mensagem do link</h2><form data-form="settings">' + check('Enviar assim que abrir a comanda', 'waAuto', s.settings.waAuto, 'Só para quem informar o WhatsApp') + '<label class="campo"><span>Texto</span><textarea name="waText" rows="8" maxlength="900" required>' + e(s.settings.waText) + '</textarea><small>Use {nome}, {loja}, {mesa} e {link}. O {link} é obrigatório.</small></label><button class="btn principal" type="submit"><span>Salvar mensagem</span></button></form></section>';
+      return '<section class="bloco">' + conn + '</section><section class="bloco"><h2>Mensagem do link</h2><form data-form="settings">' + check('Enviar assim que abrir a comanda ou o pedido de delivery', 'waAuto', s.settings.waAuto, 'Só para quem informar o WhatsApp') + '<label class="campo"><span>Texto da mesa</span><textarea name="waText" rows="8" maxlength="900" required>' + e(s.settings.waText) + '</textarea><small>Use {nome}, {loja}, {mesa} e {link}. O {link} é obrigatório.</small></label><label class="campo"><span>Texto do delivery</span><textarea name="waDeliveryText" rows="7" maxlength="900" required>' + e(s.settings.waDeliveryText) + '</textarea><small>No delivery, {mesa} vira o número do pedido, como “Delivery nº 12”.</small></label><button class="btn principal" type="submit"><span>Salvar mensagem</span></button></form></section>';
     },
     equipe: () => '<section class="bloco"><div class="linha"><h2>Quem tem acesso</h2>' + (ctx.live ? btn('Novo usuário', 'userAdd', {ic: 'mais', cls: 'principal'}) : '') + '</div><div class="lista">' + s.users.map(u => '<div class="linha' + (u.active === false ? ' pausado' : '') + '" data-key="' + u.id + '"><div><b>' + e(u.name) + '</b><small>' + e(roleNames[u.role]) + ', ' + e(u.email) + (u.active === false ? ', sem acesso' : '') + '</small></div><div class="acoes">' + (ctx.live && u.id !== ctx.me.id ? btn('Nova senha', 'userPassword', {id: u.id, cls: 'leve'}) + btn(u.active === false ? 'Reativar' : 'Desativar', 'userToggle', {id: u.id, cls: 'leve'}) : '') + '</div></div>').join('') + '</div></section><p class="fraco">Garçom abre comandas, lança e entrega. Cozinha controla o preparo. Caixa recebe e fecha. Administrador faz tudo.</p>',
     mesas: () => '<section class="bloco">' + row('Nome da loja', e(s.name), btn('Editar', 'rename', {cls: 'leve'})) + '</section><section class="bloco"><div class="linha"><h2>Mesas</h2>' + btn('Nova mesa', 'tableAdd', {ic: 'mais', cls: 'principal'}) + '</div><div class="lista">' + s.tables.map(t => row(e(t.name), '', btn('Renomear', 'tableEdit', {id: t.id, cls: 'leve'}) + btn('Remover', 'tableRemove', {id: t.id, cls: 'leve'}), t.id)).join('') + '</div></section>',

@@ -1,4 +1,4 @@
-import {newShop, upgrade, apply, due, total, openChecks, guestView, shopView, report, period, methods, can, tableName, waMessage, nextStage, previousStage, uid, liveLines} from './core.mjs';
+import {newShop, upgrade, apply, due, total, openChecks, guestView, shopView, report, period, methods, can, tableName, waMessage, nextStage, previousStage, uid, liveLines, isDelivery, openDeliveries, deliveryStep, zoneFor, formatPhone, sellingOptions} from './core.mjs';
 import {$, e, brl, figure, stages, roleNames, store, icon, btn, field, moneyField, phoneField, choose, check, parseMoney, morph, flash, openModal, closeModal, modal, logo, digits, plural} from './ui.mjs';
 import * as views from './views.mjs';
 import {startGuest} from './guest.mjs';
@@ -7,7 +7,7 @@ import {draw} from './charts.mjs';
 
 const root = $('#app');
 let live = false, data = null, report_ = null, reportOld = true, reportBusy = false, wa = null, drafts = new Map(), known = null;
-const ui = {view: 'salao', check: null, pane: 'conta', category: 'Todos', query: '', stage: 'pendente', period: '7', metric: 'received', settingsTab: '', sound: store.get('comanda-som') !== 'nao'};
+const ui = {view: 'salao', check: null, pane: 'conta', category: 'Todos', query: '', stage: 'pendente', period: '7', metric: 'received', settingsTab: '', deliveryTab: 'pedidos', deliveryLane: 'cozinha', sound: store.get('comanda-som') !== 'nao'};
 
 /* ---------- Demonstração: tudo fica neste navegador ---------- */
 const demoKey = 'ideats-v3'; let demo;
@@ -79,8 +79,8 @@ function beep() {
 
 /* ---------- Tela ---------- */
 const role = () => data.me.role === 'super' ? 'owner' : data.me.role;
-const navFor = {owner: ['salao', 'cozinha', 'caixa', 'cardapio', 'relatorios', 'ajustes'], attendant: ['salao', 'ajustes'], kitchen: ['cozinha', 'ajustes'], cashier: ['salao', 'caixa', 'relatorios', 'ajustes'], platform: ['lojas', 'admins', 'historico', 'ajustes']};
-const navNames = {salao: 'Salão', cozinha: 'Cozinha', caixa: 'Caixa', cardapio: 'Cardápio', relatorios: 'Relatórios', ajustes: 'Ajustes', lojas: 'Lojas', admins: 'Super Admins', historico: 'Histórico'};
+const navFor = {owner: ['salao', 'delivery', 'cozinha', 'caixa', 'cardapio', 'relatorios', 'ajustes'], attendant: ['salao', 'delivery', 'ajustes'], kitchen: ['cozinha', 'ajustes'], cashier: ['salao', 'delivery', 'caixa', 'relatorios', 'ajustes'], platform: ['lojas', 'admins', 'historico', 'ajustes']};
+const navNames = {salao: 'Salão', delivery: 'Delivery', cozinha: 'Cozinha', caixa: 'Caixa', cardapio: 'Cardápio', relatorios: 'Relatórios', ajustes: 'Ajustes', lojas: 'Lojas', admins: 'Super Admins', historico: 'Histórico'};
 const nav = () => data.shop ? navFor[role()] : navFor.platform;
 const currentCheck = () => data.shop?.checks.find(c => c.id === ui.check);
 const draft = () => drafts.get(ui.check) || [];
@@ -91,10 +91,12 @@ function context() {
 function render() {
   if (!data) { if (!$('.entrada', root)) morph(root, views.login()); return; }
   if (!nav().includes(ui.view)) ui.view = nav()[0];
-  const ctx = context(), c = ui.view === 'salao' && currentCheck(), s = data.shop;
-  if (ui.view === 'salao' && ui.check && !c) ui.check = null;
-  const attention = s ? openChecks(s).flatMap(c => c.lines).filter(l => l.status === (role() === 'kitchen' ? 'pendente' : 'pronto')).length : 0;
-  const badge = k => attention && ((k === 'salao' && role() !== 'kitchen') || (k === 'cozinha' && role() === 'kitchen')) ? '<em>' + attention + '</em>' : '';
+  const withCheck = ['salao', 'delivery'].includes(ui.view), ctx = context(), c = withCheck && currentCheck(), s = data.shop;
+  if (withCheck && ui.check && !c) ui.check = null;
+  const kitchen = role() === 'kitchen', attention = s ? openChecks(s).filter(c => kitchen || !isDelivery(c)).flatMap(c => c.lines).filter(l => l.status === (kitchen ? 'pendente' : 'pronto')).length : 0;
+  // No delivery, o aviso é de pedido pronto esperando entregador.
+  const waiting = s && !kitchen ? openDeliveries(s).filter(c => deliveryStep(c) === 'pronto').length : 0;
+  const badge = k => k === 'delivery' ? (waiting ? '<em>' + waiting + '</em>' : '') : attention && ((k === 'salao' && !kitchen) || (k === 'cozinha' && kitchen)) ? '<em>' + attention + '</em>' : '';
   const links = nav().map(k => '<button type="button" data-act="nav" data-id="' + k + '"' + (ui.view === k ? ' aria-current="page"' : '') + '>' + icon(k) + '<span>' + navNames[k] + '</span>' + badge(k) + '</button>').join('');
   morph(root, '<div class="casca"><aside class="lado">' + logo + '<nav aria-label="Principal">' + links + '</nav><div class="quem"><b>' + e(s?.name || 'ID System') + '</b><small>' + e(data.me.name) + '</small></div></aside><main class="tela' + (ui.view === 'relatorios' ? ' bi' : '') + '" data-key="tela-' + ui.view + (c ? c.id : '') + '">'
     + (data.me.support ? '<div class="faixa"><span>Você está em ' + e(s.name) + ' como suporte.</span>' + btn('Sair do suporte', 'shopExit', {cls: 'leve'}) + '</div>' : !live && demo.root ? '<div class="faixa"><span>Painel de quem administra todas as lojas.</span>' + btn('Voltar para a loja', 'demoShop', {cls: 'leve'}) + '</div>' : !live ? '<div class="faixa demo"><span>Demonstração com dados fictícios, salvos só neste navegador.</span></div>' : '')
@@ -149,9 +151,13 @@ document.addEventListener('focusin', ev => { const el = ev.target.closest?.('[da
 addEventListener('scroll', () => { if (hinted) showHint(null); }, {passive: true, capture: true});
 
 /* ---------- Pedido em montagem ---------- */
-function changeDraft(product, delta) {
-  const list = draft().slice(), i = list.findIndex(x => x.product === product);
-  if (i < 0) { const p = data.shop.products.find(p => p.id === product); list.push({product, name: p.name, price: p.price, qty: 1, note: ''}); }
+/** Cada linha do pedido é um produto, ou um produto com opção ("produto|opção"): Cerveja lata Brahma e Cerveja lata Heineken ficam separadas. */
+function changeDraft(key, delta) {
+  const list = draft().slice(), i = list.findIndex(x => x.key === key);
+  if (i < 0) {
+    const [product, option] = key.split('|'), p = data.shop.products.find(p => p.id === product), o = option && p.options?.find(o => o.id === option);
+    list.push({key, product, option: o?.id || '', name: o ? p.name + ' ' + o.name : p.name, price: o ? o.price : p.price, qty: 1, note: ''});
+  }
   else { const qty = Math.min(99, list[i].qty + delta); if (qty < 1) list.splice(i, 1); else list[i] = {...list[i], qty}; }
   drafts.set(ui.check, list); render();
 }
@@ -170,6 +176,41 @@ async function sendLink(c) {
 function contactForm(c) {
   openModal({title: 'Cliente da comanda', submit: data.whatsapp ? 'Salvar e enviar link' : 'Salvar', body: phoneField(c.phone, c.phone ? 'Se trocar o número, o link antigo para de funcionar.' : 'Ele recebe um link para acompanhar a conta até ela ser fechada.') + field('Nome', 'name', {value: c.name, attrs: 'maxlength="60" autocomplete="off"'}),
     onSubmit: async a => { await act({type: 'contact', check: c.id, phone: a.phone, name: a.name}); const now = currentCheck(); if (now?.phone && !data.whatsapp && now.phone !== c.phone) { linkDialog(now); return false; } flash('Cliente salvo.'); }});
+}
+
+/* ---------- Delivery ---------- */
+/** Formulário do pedido de delivery: novo ou edição. A taxa vem do bairro cadastrado, e dá para mudar. */
+function deliveryForm(c) {
+  const s = data.shop, a = c?.address || {}, h = c?.payHint || {}, zones = s.zones.filter(z => z.active !== false);
+  const radio = (v, n) => '<label><input type="radio" name="payMethod" value="' + e(v) + '"' + ((h.method || '') === v ? ' checked' : '') + '><span>' + e(n) + '</span></label>';
+  openModal({title: c ? 'Editar ' + tableName(s, c) : 'Novo pedido de delivery', submit: c ? 'Salvar' : 'Criar pedido',
+    body: phoneField(c?.phone || '', c ? 'Se trocar o número, o link antigo para de funcionar.' : 'Obrigatório. O cliente recebe um link para acompanhar o pedido.') + field('Nome do cliente', 'name', {value: c?.name, attrs: 'required maxlength="60" autocomplete="off"'})
+      + '<div class="par">' + field('Rua', 'street', {value: a.street, attrs: 'required maxlength="120" autocomplete="off"'}) + field('Número', 'number', {value: a.number, attrs: 'required maxlength="20" autocomplete="off" placeholder="Ou S/N"'}) + '</div>'
+      + field('Bairro', 'district', {value: a.district, attrs: 'required maxlength="60" autocomplete="off" list="bairros"'}) + '<datalist id="bairros">' + zones.map(z => '<option value="' + e(z.name) + '">').join('') + '</datalist>'
+      + '<div class="par">' + field('Complemento', 'complement', {value: a.complement, attrs: 'maxlength="80" autocomplete="off" placeholder="Apto, bloco"'}) + field('Referência', 'reference', {value: a.reference, attrs: 'maxlength="120" autocomplete="off" placeholder="Perto de…"'}) + '</div>'
+      + moneyField('Taxa de entrega', 'fee', c ? c.fee || 0 : 0, zones.length ? 'Entra sozinha quando o bairro está cadastrado. Dá para mudar.' : 'Valor cobrado pela entrega.')
+      + '<fieldset class="opcoes"><legend>Como o cliente vai pagar</legend>' + radio('', 'Não sei') + methods.map(m => radio(m, m)).join('') + '</fieldset>'
+      + '<div class="troco-para">' + field('Troco para quanto?', 'changeFor', {value: h.changeFor ? brl(h.changeFor) : '', attrs: 'data-mask="money" inputmode="numeric" autocomplete="off" placeholder="Opcional"'}) + '</div>',
+    async onSubmit(x) {
+      const body = {name: x.name, phone: x.phone, street: x.street, number: x.number, district: x.district, complement: x.complement, reference: x.reference, fee: parseMoney(x.fee), payMethod: x.payMethod, changeFor: x.changeFor ? parseMoney(x.changeFor) : 0};
+      if (c) {
+        await act({type: 'deliveryEdit', check: c.id, ...body});
+        const now = currentCheck(); if (now && now.phone !== c.phone && !data.whatsapp) { linkDialog(now); return false; }
+        return flash('Pedido salvo.');
+      }
+      const {check} = await act({type: 'deliveryOpen', ...body}); go({view: 'delivery', check, pane: 'cardapio', query: '', category: 'Todos'});
+      const now = currentCheck(); if (now?.phone && !data.whatsapp) { linkDialog(now); return false; }
+      flash(data.shop.settings.waAuto ? 'Pedido criado. O link vai para o WhatsApp do cliente.' : 'Pedido criado. Agora lance os itens.');
+    }});
+  const form = $('form', modal), fee = form.elements.fee, hint = fee.closest('.campo').querySelector('small'); let typed = !!c;
+  fee.addEventListener('input', () => { typed = true; });
+  form.elements.district.addEventListener('input', () => {
+    const z = zoneFor(s, form.elements.district.value);
+    if (zones.length) hint.textContent = z ? 'Taxa do bairro ' + z.name + ': ' + brl(z.fee) + '.' : 'Bairro sem taxa cadastrada. Digite o valor.';
+    if (z && !typed) fee.value = brl(z.fee);
+  });
+  const sync = () => { $('.troco-para', form).hidden = new FormData(form).get('payMethod') !== 'Dinheiro'; };
+  form.addEventListener('change', sync); sync();
 }
 
 /* ---------- Divisão da conta ---------- */
@@ -203,10 +244,18 @@ const find = id => data.shop.checks.find(c => c.id === id);
 const actions = {
   nav: id => go({view: id, check: null, query: '', category: 'Todos'}),
   dismiss: closeModal, back: () => go({check: null, query: '', category: 'Todos'}),
-  check: id => go({view: 'salao', check: id, pane: 'conta', query: '', category: 'Todos'}),
+  check: id => go({view: isDelivery(find(id)) ? 'delivery' : 'salao', check: id, pane: 'conta', query: '', category: 'Todos'}),
+  deliveryTab: id => { ui.deliveryTab = id; render(); }, deliveryLane: id => { ui.deliveryLane = id; render(); },
   pane: id => { ui.pane = id; render(); scrollTo(0, 0); }, category: id => { ui.category = id; render(); }, kitchenTab: id => { ui.stage = id; render(); }, settingsTab: id => { ui.settingsTab = id; wa = null; render(); },
   period: id => { if (id === ui.period) return; ui.period = id; render(); }, metric: id => { ui.metric = id; render(); },
-  more: id => changeDraft(id, 1), less: id => changeDraft(id, -1),
+  more(id) {
+    // Produto com opções: pergunta qual (Brahma, Heineken...) antes de entrar no pedido.
+    const p = !id.includes('|') && !draft().some(i => i.key === id) && data.shop.products.find(p => p.id === id), options = p ? sellingOptions(p) : [];
+    if (p?.options?.length) return options.length ? openModal({title: p.name, body: '<p class="fraco">Escolha a opção.</p><div class="tipos-escolha">' + options.map(o => '<button type="button" class="btn" data-act="pickOption" data-id="' + e(p.id + '|' + o.id) + '"><span>' + e(o.name) + '</span><b>' + brl(o.price) + '</b></button>').join('') + '</div>'}) : flash('Nenhuma opção de ' + p.name + ' disponível agora.');
+    changeDraft(id, 1);
+  },
+  pickOption: id => { closeModal(); changeDraft(id, 1); },
+  less: id => changeDraft(id, -1),
   theme: () => { const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = next; store.set('comanda-theme', next); },
   sound: () => { ui.sound = !ui.sound; store.set('comanda-som', ui.sound ? 'sim' : 'nao'); if (ui.sound) beep(); render(); },
   open(id) {
@@ -217,7 +266,7 @@ const actions = {
   },
   async sendDraft() {
     const id = ui.check, items = draft(); if (!items.length) return;
-    await act({type: 'add', check: id, items: items.map(({product, qty, note}) => ({product, qty, note}))});
+    await act({type: 'add', check: id, items: items.map(({product, option, qty, note}) => ({product, option, qty, note}))});
     drafts.delete(id); ui.pane = 'conta'; render(); scrollTo(0, 0); flash(plural(items.reduce((n, i) => n + i.qty, 0), 'item lançado.', 'itens lançados.'));
   },
   async stage(id) {
@@ -251,16 +300,71 @@ const actions = {
     const c = find(id), pending = liveLines(c).filter(l => l.status !== 'entregue');
     if (due(c) > 0) return flash('Ainda falta receber ' + brl(due(c)) + '.');
     if (pending.length) return flash(plural(pending.length, 'item ainda não foi entregue.', 'itens ainda não foram entregues.'));
-    openModal({title: 'Fechar comanda', submit: 'Fechar comanda', body: '<p>' + e(tableName(data.shop, c)) + ' fica livre, com ' + brl(total(c)) + ' recebidos.' + (c.phone ? ' O link do cliente para de funcionar.' : '') + '</p>', onSubmit: async () => { await act({type: 'close', check: id}); go({check: null}); flash('Comanda fechada.'); }});
+    openModal({title: isDelivery(c) ? 'Fechar pedido' : 'Fechar comanda', submit: isDelivery(c) ? 'Fechar pedido' : 'Fechar comanda', body: '<p>' + e(tableName(data.shop, c)) + (isDelivery(c) ? ' fica concluído, com ' : ' fica livre, com ') + brl(total(c)) + ' recebidos.' + (c.phone ? ' O link do cliente para de funcionar.' : '') + '</p>', onSubmit: async () => { await act({type: 'close', check: id}); go({check: null}); flash('Comanda fechada.'); }});
   },
   print: () => window.print(),
   preview: token => { const box = document.createElement('div'); box.className = 'previa'; box.innerHTML = '<div class="previa-topo">' + btn('Voltar para o sistema', 'endPreview', {ic: 'voltar'}) + '</div><div></div>'; document.body.append(box); startGuest(box.lastChild, async () => { const g = guestView(demoShop(), token); if (!g) throw Object.assign(Error(), {status: 410}); return g; }); $('button', box).onclick = () => { box.remove(); document.title = 'ID Eats'; }; },
+  deliveryOpen: () => deliveryForm(null), deliveryEdit: id => deliveryForm(find(id)),
+  dispatch(id) {
+    const c = find(id), list = data.shop.couriers.filter(x => x.active !== false), rest = due(c);
+    const done = async courier => { await act({type: 'dispatch', check: id, courier}); flash('Saiu para entrega.', {label: 'Imprimir', run: () => window.print()}); };
+    if (!list.length) return done('');
+    openModal({title: 'Saiu para entrega', submit: 'Confirmar saída', body: choose('Entregador', 'courier', list.map(x => [x.id, x.name]), c.courier || list[0].id) + '<p class="fraco">' + (rest ? 'O entregador recebe ' + brl(rest) + ' na entrega.' : 'Pedido já pago.') + ' Depois da saída, imprima a via de entrega com o endereço.</p>', onSubmit: a => done(a.courier)});
+  },
+  courierSet(id) {
+    const c = find(id), list = data.shop.couriers.filter(x => x.active !== false);
+    openModal({title: 'Entregador do ' + tableName(data.shop, c), submit: 'Salvar', body: choose('Entregador', 'courier', [...(c.outAt ? [] : [['', 'Escolher na saída']]), ...list.map(x => [x.id, x.name])], c.courier), onSubmit: async a => { await act({type: 'courierSet', check: id, courier: a.courier}); flash('Entregador salvo.'); }});
+  },
+  deliveryBack: id => openModal({title: 'Voltou para a loja', submit: 'Confirmar', cancel: 'Voltar', body: '<p>O pedido volta para “Pronto para sair”, para sair de novo depois.</p>', onSubmit: async () => { await act({type: 'deliveryBack', check: id}); flash('Pedido de volta na loja.'); }}),
+  deliveryDone(id) {
+    const c = find(id), rest = due(c);
+    openModal({title: 'Entregue ao cliente', submit: 'Confirmar entrega', body: '<p>' + (rest ? 'Falta receber ' + brl(rest) + '. O pedido fica em “Falta receber” até o caixa registrar o pagamento.' : 'O pedido já está pago e fica concluído.' + (c.phone ? ' O link do cliente para de funcionar.' : '')) + '</p>',
+      onSubmit: async () => { await act({type: 'deliveryDone', check: id}); const now = find(id); if (now?.status !== 'aberta') { go({check: null}); flash('Pedido entregue e concluído.'); } else flash('Entregue. Falta receber ' + brl(due(now)) + '.'); }});
+  },
+  deliveryCancel: id => openModal({title: 'Cancelar ' + tableName(data.shop, find(id)), submit: 'Cancelar pedido', cancel: 'Voltar', danger: true, body: '<p>Todos os itens saem da cozinha e o link do cliente para de funcionar. Pagamentos precisam ser cancelados antes.</p>' + field('Motivo', 'reason', {attrs: 'required maxlength="100"'}), onSubmit: async a => { await act({type: 'deliveryCancel', check: id, reason: a.reason}); go({check: null}); flash('Pedido cancelado.'); }}),
+  courierEdit(id) {
+    const x = data.shop.couriers.find(x => x.id === id);
+    openModal({title: x ? 'Editar entregador' : 'Novo entregador', submit: 'Salvar', body: field('Nome', 'name', {value: x?.name, attrs: 'required maxlength="60" autocomplete="off"'}) + field('WhatsApp', 'phone', {type: 'tel', value: x?.phone ? formatPhone(x.phone) : '', attrs: 'data-mask="phone" inputmode="tel" autocomplete="off" placeholder="Opcional"'}) + check('Ativo', 'active', x?.active ?? true, 'Desligue quando a pessoa parar de entregar. O histórico continua.'),
+      onSubmit: async a => { await act({type: 'courier', id: id || undefined, name: a.name, phone: a.phone, active: a.active === 'on'}); flash('Entregador salvo.'); }});
+  },
+  zoneEdit(id) {
+    const z = data.shop.zones.find(z => z.id === id);
+    openModal({title: z ? 'Editar bairro' : 'Novo bairro', submit: 'Salvar', body: field('Bairro', 'name', {value: z?.name, attrs: 'required maxlength="60" autocomplete="off"'}) + moneyField('Taxa de entrega', 'fee', z?.fee ?? 0, 'Pode ser zero para entrega grátis') + check('Atendemos este bairro', 'active', z?.active ?? true, 'Desligado, a taxa não entra sozinha no pedido'),
+      onSubmit: async a => { await act({type: 'zone', id: id || undefined, name: a.name, fee: parseMoney(a.fee), active: a.active === 'on'}); flash('Bairro salvo.'); }});
+  },
   product(id) {
     const p = data.shop.products.find(x => x.id === id), cats = [...new Set(data.shop.products.map(p => p.category))];
     let photo = p?.photo || '', fresh = false;
-    openModal({title: p ? 'Editar produto' : 'Novo produto', submit: 'Salvar produto', body: '<div class="escolher-foto"><div class="previa-foto"></div><div><label class="btn"><input type="file" accept="image/*" aria-label="Escolher foto do produto"><span></span></label><button type="button" class="btn leve" data-photo="remove"><span>Remover foto</span></button></div></div>' + field('Nome', 'name', {value: p?.name, attrs: 'required maxlength="100"'}) + '<div class="par">' + moneyField('Preço', 'price', p?.price ?? null) + field('Emoji, se não tiver foto', 'icon', {value: p?.icon || '🍢'}) + '</div>' + field('Categoria', 'category', {value: p?.category || 'Espetinhos', attrs: 'required maxlength="50" list="categorias"'}) + '<datalist id="categorias">' + cats.map(c => '<option value="' + e(c) + '">').join('') + '</datalist>' + field('Descrição', 'description', {value: p?.description, attrs: 'maxlength="250"'}) + check('Passa pela cozinha', 'kitchen', p?.kitchen ?? true, 'Desligue para bebidas: elas já entram prontas para entregar') + check('Disponível para vender', 'active', p?.active ?? true),
-      onSubmit: async a => { if (fresh) { photo = await uploadPhoto(photo); fresh = false; } await act({type: 'product', id: id || undefined, ...a, photo, price: parseMoney(a.price), kitchen: a.kitchen === 'on', active: a.active === 'on'}); flash('Produto salvo.'); }});
-    const form = $('form', modal), file = $('[type=file]', form), show = () => { $('.previa-foto', form).innerHTML = figure({photo, icon: form.elements.icon.value}); $('.escolher-foto label span', form).textContent = photo ? 'Trocar foto' : 'Escolher foto'; $('[data-photo]', form).hidden = !photo; };
+    const optionRow = (o = {}) => '<div class="tipo-linha" data-id="' + e(o.id || '') + '"><input name="optName" value="' + e(o.name || '') + '" maxlength="40" placeholder="Ex.: Heineken" aria-label="Nome da opção" autocomplete="off"><input name="optPrice" value="' + (o.price ? brl(o.price) : '') + '" data-mask="money" inputmode="numeric" autocomplete="off" placeholder="R$ 0,00" aria-label="Preço da opção"><label class="tem" title="Disponível"><input type="checkbox" name="optActive"' + (o.active === false ? '' : ' checked') + '><span>Tem</span></label><button type="button" class="btn so-icone" data-opt="remove" aria-label="Tirar esta opção">' + icon('lixo') + '</button></div>';
+    const category = '<div class="campo"><span>Categoria</span><div class="chips" role="group" aria-label="Categorias que já existem">' + cats.map(c => '<button type="button" class="chip" data-cat="' + e(c) + '">' + e(c) + '</button>').join('') + '<button type="button" class="chip nova" data-cat="">+ Nova categoria</button></div><input name="category" value="' + e(p?.category || cats[0] || 'Espetinhos') + '" required maxlength="50" autocomplete="off" placeholder="Nome da nova categoria" aria-label="Categoria"></div>';
+    const kinds = '<fieldset class="tipos-campo"><legend>Opções: marca, tipo ou tamanho <small class="fraco">opcional</small></legend><p class="fraco">Ex.: Cerveja lata com Brahma, Heineken e Skol, cada uma com seu preço. No pedido, o garçom toca no produto e escolhe a opção.</p><div class="tipos-lista">' + (p?.options || []).map(optionRow).join('') + '</div><div class="chips sugestoes" aria-label="Sugestões de opções">' + ['Brahma', 'Heineken', 'Skol', 'Antarctica', 'Lata', 'Long neck', '600 ml', '2 litros'].map(n => '<button type="button" class="chip" data-opt="add" data-name="' + n + '">+ ' + n + '</button>').join('') + '<button type="button" class="chip nova" data-opt="add" data-name="">+ Outra opção</button></div></fieldset>';
+    openModal({title: p ? 'Editar produto' : 'Novo produto', submit: 'Salvar produto', body: '<div class="escolher-foto"><div class="previa-foto"></div><div><label class="btn"><input type="file" accept="image/*" aria-label="Escolher foto do produto"><span></span></label><button type="button" class="btn leve" data-photo="remove"><span>Remover foto</span></button></div></div>' + field('Nome', 'name', {value: p?.name, attrs: 'required maxlength="100"'}) + '<div class="par">' + moneyField('Preço', 'price', p?.price ?? null) + field('Emoji, se não tiver foto', 'icon', {value: p?.icon || '🍢'}) + '</div>' + category + kinds + field('Descrição', 'description', {value: p?.description, attrs: 'maxlength="250"'}) + check('Passa pela cozinha', 'kitchen', p?.kitchen ?? true, 'Desligue para bebidas: elas já entram prontas para entregar') + check('Disponível para vender', 'active', p?.active ?? true),
+      onSubmit: async a => {
+        const options = [...modal.querySelectorAll('.tipo-linha')].map(r => ({id: r.dataset.id, name: r.querySelector('[name=optName]').value.trim(), price: parseMoney(r.querySelector('[name=optPrice]').value), active: r.querySelector('[name=optActive]').checked})).filter(o => o.name || o.price);
+        if (fresh) { photo = await uploadPhoto(photo); fresh = false; }
+        const {optName, optPrice, optActive, ...rest} = a;
+        await act({type: 'product', id: id || undefined, ...rest, photo, options, price: options.length ? undefined : parseMoney(a.price), kitchen: a.kitchen === 'on', active: a.active === 'on'}); flash('Produto salvo.');
+      }});
+    const form = $('form', modal), list = $('.tipos-lista', form), price = form.elements.price.closest('.campo'), catInput = form.elements.category;
+    // Categoria: toca numa que já existe ou cria uma nova ali mesmo.
+    const chips = () => { for (const b of form.querySelectorAll('[data-cat]')) b.setAttribute('aria-pressed', b.dataset.cat ? String(b.dataset.cat.toLowerCase() === catInput.value.trim().toLowerCase()) : String(!cats.some(c => c.toLowerCase() === catInput.value.trim().toLowerCase()))); };
+    // Com opções, cada uma tem o seu preço e o preço único some.
+    const kindsShown = () => { const any = !!list.children.length; price.hidden = any; form.elements.price.required = !any; };
+    form.addEventListener('click', ev => {
+      const cat = ev.target.closest('[data-cat]');
+      if (cat) { catInput.value = cat.dataset.cat; if (!p && cat.dataset.cat) form.elements.kitchen.checked = cat.dataset.cat !== 'Bebidas'; chips(); if (!cat.dataset.cat) catInput.focus(); return; }
+      const opt = ev.target.closest('[data-opt]'); if (!opt) return;
+      if (opt.dataset.opt === 'remove') opt.closest('.tipo-linha').remove();
+      else {
+        const blank = [...list.querySelectorAll('[name=optName]')].find(i => !i.value.trim()), name = opt.dataset.name;
+        let row = blank?.closest('.tipo-linha'); if (!row) { list.insertAdjacentHTML('beforeend', optionRow({name: name || '', price: form.elements.price.value && !list.children.length ? parseMoney(form.elements.price.value) || 0 : 0})); row = list.lastElementChild; }
+        if (name) row.querySelector('[name=optName]').value = name;
+        row.querySelector(name ? '[name=optPrice]' : '[name=optName]').focus();
+      }
+      kindsShown();
+    });
+    catInput.addEventListener('input', chips); chips(); kindsShown();
+    const file = $('[type=file]', form), show = () => { $('.previa-foto', form).innerHTML = figure({photo, icon: form.elements.icon.value}); $('.escolher-foto label span', form).textContent = photo ? 'Trocar foto' : 'Escolher foto'; $('[data-photo]', form).hidden = !photo; };
     file.onchange = async () => {
       const error = $('.erro', form); error.hidden = true; if (!file.files[0]) return;
       try { photo = await preparePhoto(file.files[0]); fresh = true; show(); } catch (err) { error.textContent = err.message; error.hidden = false; }
@@ -328,14 +432,14 @@ document.addEventListener('click', ev => {
 });
 root.addEventListener('input', ev => {
   if (ev.target.id === 'search') { ui.query = ev.target.value; render(); }
-  const product = ev.target.dataset?.note; if (product) { const i = draft().find(i => i.product === product); if (i) i.note = ev.target.value; }
+  const key = ev.target.dataset?.note; if (key) { const i = draft().find(i => i.key === key); if (i) i.note = ev.target.value; }
 });
 root.addEventListener('submit', async ev => {
   const form = ev.target, kind = form.dataset.form; if (!kind) return; ev.preventDefault();
   const a = Object.fromEntries(new FormData(form)), button = $('[type=submit]', form), error = $('.erro', form); button.disabled = true; if (error) error.hidden = true;
   try {
     if (kind === 'login') { await api('login', a); await refresh(); }
-    else { await act({type: 'settings', waAuto: a.waAuto === 'on', waText: a.waText}); flash('Mensagem salva.'); }
+    else { await act({type: 'settings', waAuto: a.waAuto === 'on', waText: a.waText, waDeliveryText: a.waDeliveryText}); flash('Mensagens salvas.'); }
   } catch (err) { if (error) { error.textContent = err.message; error.hidden = false; } else flash(err.message); } finally { button.disabled = false; }
 });
 
