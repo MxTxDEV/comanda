@@ -67,6 +67,7 @@ export function upgrade(s) {
   s.settings.waAuto ??= true;
   s.settings.waText ??= defaultWaText;
   s.settings.waDeliveryText ??= defaultWaDeliveryText;
+  s.settings.guestOrders ??= 'confirm';
   s.version ??= 0;
   for (const key of ['products', 'tables', 'checks', 'shifts', 'audit', 'users', 'couriers', 'zones']) s[key] ??= [];
   for (const p of s.products) p.kitchen ??= p.category !== 'Bebidas';
@@ -210,12 +211,28 @@ function readOptions(list, p) {
   });
 }
 
+/* ---------- Pedido pelo link do cliente ---------- */
+export const guestModes = {off: 'Desligado: o cliente só acompanha a conta', confirm: 'A equipe confirma antes de ir para a cozinha', direct: 'Entra direto na cozinha'};
+export const waitingRequests = c => (c.requests || []).filter(r => r.status === 'aguardando');
+const items = a => Array.isArray(a.items) ? a.items : [a];
+/** Monta as linhas do pedido com o preço de agora (congelado), conferindo produto, opção e quantidade. */
+function makeLines(s, list, actor, now, maxItems, maxQty, noteSize = 250) {
+  if (!list.length || list.length > maxItems) fail(list.length ? 'Pedido grande demais. Mande em partes.' : 'Escolha pelo menos um produto.');
+  return list.map(it => {
+    const p = need(s.products.find(p => p.id === it?.product && p.active), 'Um dos produtos não está mais disponível.');
+    if (!Number.isInteger(it.qty) || it.qty < 1 || it.qty > maxQty) fail('Quantidade inválida. Use de 1 a ' + maxQty + '.');
+    const o = p.options?.length ? need(p.options.find(o => o.id === it.option && o.active), 'Escolha a opção de ' + p.name + '. Ela pode ter acabado.') : null;
+    return {id: uid(), productId: p.id, ...(o ? {optionId: o.id} : {}), name: o ? p.name + ' ' + o.name : p.name, icon: p.icon, price: o ? o.price : p.price, qty: it.qty, note: str(it.note, noteSize), by: actor, status: p.kitchen === false ? 'pronto' : 'pendente', ...(p.kitchen === false ? {direct: true} : {}), createdAt: now, stageAt: now};
+  });
+}
+
 /* ---------- Permissões e operações ---------- */
 const roles = {
-  owner: ['open','add','stage','deliver','cancelLine','contact','move','discard','pay','voidPay','close','product','table','tableEdit','tableRemove','shiftOpen','movement','shiftClose','rename','settings','deliveryOpen','deliveryEdit','dispatch','courierSet','deliveryBack','deliveryDone','deliveryCancel','courier','zone'],
-  attendant: ['open','add','stage','deliver','contact','move','discard','deliveryOpen','deliveryEdit','dispatch','courierSet','deliveryBack','deliveryDone'],
+  owner: ['requestAccept','requestReject','open','add','stage','deliver','cancelLine','contact','move','discard','pay','voidPay','close','product','table','tableEdit','tableRemove','shiftOpen','movement','shiftClose','rename','settings','deliveryOpen','deliveryEdit','dispatch','courierSet','deliveryBack','deliveryDone','deliveryCancel','courier','zone'],
+  attendant: ['requestAccept','requestReject','open','add','stage','deliver','contact','move','discard','deliveryOpen','deliveryEdit','dispatch','courierSet','deliveryBack','deliveryDone'],
   kitchen: ['stage'],
-  cashier: ['stage','deliver','contact','discard','pay','close','shiftOpen','movement','shiftClose','deliveryOpen','deliveryEdit','dispatch','courierSet','deliveryBack','deliveryDone']
+  guest: ['guestOrder'],
+  cashier: ['requestAccept','requestReject','stage','deliver','contact','discard','pay','close','shiftOpen','movement','shiftClose','deliveryOpen','deliveryEdit','dispatch','courierSet','deliveryBack','deliveryDone']
 };
 export const can = (role, type) => !!roles[role]?.includes(type);
 export const nextStage = {pendente: 'preparando', preparando: 'pronto', pronto: 'entregue'};
@@ -248,14 +265,27 @@ export function apply(s, a, role = 'owner', actor = 'Demonstração') {
     case 'add': {
       const c = getCheck(), items = Array.isArray(a.items) ? a.items : [a];
       if (c.outAt) fail('Este pedido já saiu para entrega. Abra um novo pedido.');
-      if (!items.length || items.length > 50) fail('Escolha pelo menos um produto.');
-      const lines = items.map(it => {
-        const p = need(s.products.find(p => p.id === it?.product && p.active), 'Um dos produtos não está mais disponível.');
-        if (!Number.isInteger(it.qty) || it.qty < 1 || it.qty > 99) fail('Quantidade inválida. Use de 1 a 99.');
-        const o = p.options?.length ? need(p.options.find(o => o.id === it.option && o.active), 'Escolha a opção de ' + p.name + '. Ela pode ter acabado.') : null;
-        return {id: uid(), productId: p.id, ...(o ? {optionId: o.id} : {}), name: o ? p.name + ' ' + o.name : p.name, icon: p.icon, price: o ? o.price : p.price, qty: it.qty, note: str(it.note, 250), by: actor, status: p.kitchen === false ? 'pronto' : 'pendente', ...(p.kitchen === false ? {direct: true} : {}), createdAt: now, stageAt: now};
-      });
+      const lines = makeLines(s, items, actor, now, 50, 99);
       c.lines.push(...lines); details = label(c) + ': ' + lines.map(l => l.qty + '× ' + l.name).join(', '); break;
+    }
+    case 'guestOrder': {
+      // O cliente pede pelo link. Dependendo do ajuste da loja, vai direto para a cozinha ou espera alguém da equipe confirmar.
+      const c = getCheck(), mode = s.settings.guestOrders;
+      if (mode === 'off') fail('Esta loja não recebe pedidos pelo link. Chame alguém da equipe.');
+      if (c.outAt) fail('Seu pedido já saiu para entrega.');
+      const lines = makeLines(s, items(a), actor, now, 20, 20, 120), what = lines.map(l => l.qty + '× ' + l.name).join(', ');
+      if (mode === 'direct') { c.lines.push(...lines); details = label(c) + ' pelo link: ' + what; break; }
+      c.requests ??= [];
+      if (c.requests.filter(r => r.status === 'aguardando').length >= 5) fail('Aguarde a equipe confirmar os pedidos que você já mandou.');
+      c.requests.push({id: uid(), at: now, status: 'aguardando', lines}); c.requests = c.requests.slice(-10);
+      details = label(c) + ', pedido pelo link: ' + what; break;
+    }
+    case 'requestAccept': case 'requestReject': {
+      const c = getCheck(), r = need(c.requests?.find(r => r.id === a.request && r.status === 'aguardando'), 'Este pedido do cliente já foi respondido.');
+      if (a.type === 'requestReject') { Object.assign(r, {status: 'recusado', reason: str(a.reason), answeredAt: now}); details = label(c) + ': recusou pedido pelo link'; break; }
+      if (c.outAt) fail('Este pedido já saiu para entrega.');
+      c.lines.push(...r.lines.map(l => ({...l, createdAt: now, stageAt: now, acceptedBy: actor})));
+      c.requests = c.requests.filter(x => x !== r); details = label(c) + ': aceitou ' + r.lines.map(l => l.qty + '× ' + l.name).join(', '); break;
     }
     case 'stage': {
       const c = getCheck(), l = need(c.lines.find(l => l.id === a.line), 'Item não encontrado.');
@@ -288,6 +318,7 @@ export function apply(s, a, role = 'owner', actor = 'Demonstração') {
     case 'move': { if (isDelivery(getCheck())) fail('Pedido de delivery não tem mesa.'); const c = getCheck(), from = tableName(s, c), t = freeTable(a.table); c.table = t.id; details = from + ' para ' + t.name; break; }
     case 'discard': {
       const c = getCheck();
+      if (waitingRequests(c).length) fail('O cliente mandou um pedido pelo link. Aceite ou recuse antes.');
       if (liveLines(c).length || livePayments(c).length) fail('Só dá para descartar comanda sem itens e sem pagamentos.');
       c.status = 'descartada'; c.closedAt = now; c.tableName = tableName(s, c); details = label(c); break;
     }
@@ -309,6 +340,7 @@ export function apply(s, a, role = 'owner', actor = 'Demonstração') {
     }
     case 'close': {
       const c = getCheck();
+      if (waitingRequests(c).length) fail('O cliente mandou um pedido pelo link. Aceite ou recuse antes de fechar.');
       if (!liveLines(c).length) fail('Comanda sem itens. Use “Descartar comanda”.');
       if (isDelivery(c) && !c.deliveredAt) fail('Marque o pedido como entregue ao cliente antes de fechar.');
       if (due(c) !== 0) fail('Ainda falta receber ' + brl(due(c)) + '.');
@@ -363,7 +395,9 @@ export function apply(s, a, role = 'owner', actor = 'Demonstração') {
       const text = str(a.waText, 900), delivery = a.waDeliveryText === undefined ? s.settings.waDeliveryText : str(a.waDeliveryText, 900);
       if (!text.includes('{link}')) fail('A mensagem precisa ter {link}, onde entra o link da comanda.');
       if (!delivery.includes('{link}')) fail('A mensagem do delivery precisa ter {link}, onde entra o link do pedido.');
-      Object.assign(s.settings, {waAuto: a.waAuto === true, waText: text, waDeliveryText: delivery}); break;
+      const guest = a.guestOrders === undefined ? s.settings.guestOrders : a.guestOrders;
+      if (!guestModes[guest]) fail('Escolha como recebe pedidos pelo link.');
+      Object.assign(s.settings, {waAuto: a.waAuto === true, waText: text, waDeliveryText: delivery, guestOrders: guest}); break;
     }
     case 'deliveryOpen': {
       const name = need(str(a.name, 60), 'Informe o nome do cliente.'), phone = need(normalizePhone(a.phone), 'Informe o WhatsApp do cliente.'), address = readAddress(a);
@@ -445,7 +479,10 @@ export function guestView(s, token) {
   const c = s.checks.find(x => x.token === token && x.status === 'aberta');
   if (!c || !s.active) return null;
   return {shop: s.name, table: tableName(s, c), number: c.number, openedAt: c.openedAt, ...(isDelivery(c) ? {kind: 'delivery', step: deliveryStep(c), fee: c.fee || 0} : {}),
-    lines: liveLines(c).map(({productId, name, icon, qty, price, status, createdAt}) => ({name, icon, photo: s.products.find(p => p.id === productId)?.photo || '', qty, price, status, createdAt})), total: total(c), paid: paid(c), due: due(c)};
+    lines: liveLines(c).map(({productId, name, icon, qty, price, status, createdAt}) => ({name, icon, photo: s.products.find(p => p.id === productId)?.photo || '', qty, price, status, createdAt})), total: total(c), paid: paid(c), due: due(c),
+    ordering: s.settings.guestOrders !== 'off' && !c.outAt ? s.settings.guestOrders : 'off',
+    requests: (c.requests || []).map(r => ({id: r.id, at: r.at, status: r.status, reason: r.reason || '', lines: r.lines.map(({name, qty, price, note}) => ({name, qty, price, note}))})),
+    menu: s.products.filter(p => p.active && (!p.options?.length || p.options.some(o => o.active))).map(p => ({id: p.id, name: p.name, category: p.category, description: p.description || '', icon: p.icon, photo: p.photo || '', price: p.price, options: sellingOptions(p).map(({id, name, price}) => ({id, name, price}))}))};
 }
 
 /** Recorte do estabelecimento para cada perfil: ninguém recebe do servidor o que não usa. */
@@ -453,7 +490,7 @@ export function shopView(s, role) {
   const open = openChecks(s), closed = s.checks.filter(c => c.status === 'fechada' || c.status === 'cancelada').sort((a, b) => b.closedAt.localeCompare(a.closedAt)).slice(0, 20);
   const base = {id: s.id, name: s.name, version: s.version, active: s.active, tables: s.tables, shiftOpen: !!openShift(s)};
   if (role === 'kitchen') return {...base, products: [], settings: {}, shifts: [], audit: [], users: [], cash: null,
-    couriers: [], zones: [], checks: open.map(c => ({id: c.id, kind: c.kind || '', number: c.number, table: c.table, status: c.status, openedAt: c.openedAt, name: '', phone: '', token: '', payments: [], lines: c.lines.map(l => ({...l, price: 0}))}))};
+    couriers: [], zones: [], checks: open.map(c => ({id: c.id, kind: c.kind || '', number: c.number, table: c.table, status: c.status, openedAt: c.openedAt, name: '', phone: '', token: '', payments: [], requests: [], lines: c.lines.map(l => ({...l, price: 0}))}))};
   const finance = role === 'owner' || role === 'cashier';
   return {...base, products: s.products, settings: s.settings, couriers: s.couriers, zones: s.zones, checks: [...open, ...closed.map(c => role === 'owner' ? c : coldAddress({...c, phone: ''}))],
     shifts: finance ? s.shifts.filter(x => x.closedAt).slice(-20) : [], cash: finance ? cashSummary(s) : null, audit: role === 'owner' ? s.audit.slice(0, 80) : [], users: role === 'owner' ? s.users : []};

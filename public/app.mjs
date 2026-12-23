@@ -1,4 +1,4 @@
-import {newShop, upgrade, apply, due, total, openChecks, guestView, shopView, report, period, methods, can, tableName, waMessage, nextStage, previousStage, uid, liveLines, isDelivery, openDeliveries, deliveryStep, zoneFor, formatPhone, sellingOptions} from './core.mjs';
+import {newShop, upgrade, apply, due, total, openChecks, guestView, shopView, report, period, methods, can, tableName, waMessage, nextStage, previousStage, uid, liveLines, isDelivery, openDeliveries, deliveryStep, zoneFor, formatPhone, sellingOptions, waitingRequests} from './core.mjs';
 import {$, e, brl, figure, stages, roleNames, store, icon, btn, field, moneyField, phoneField, choose, check, parseMoney, morph, flash, openModal, closeModal, modal, logo, digits, plural} from './ui.mjs';
 import * as views from './views.mjs';
 import {startGuest} from './guest.mjs';
@@ -18,6 +18,13 @@ function demoLoad() {
   return {shops: [s], selected: s.id, root: false, audit: []};
 }
 const demoSave = () => store.set(demoKey, JSON.stringify(demo));
+/** Pedido do cliente na demonstração: mesma regra do servidor, gravada neste navegador. */
+async function demoGuestOrder(token, items) {
+  demo = demoLoad();
+  const s = demo.shops.find(s => s.checks.some(c => c.token === token && c.status === 'aberta'));
+  if (!s) throw Object.assign(Error('Comanda encerrada.'), {status: 410});
+  apply(s, {type: 'guestOrder', check: s.checks.find(c => c.token === token).id, items}, 'guest', 'Cliente pelo link'); demoSave();
+}
 const demoShop = () => demo.shops.find(s => s.id === demo.selected);
 function demoState() {
   if (demo.root && !demo.selected) return {me: {name: 'ID System', role: 'super'}, shops: demo.shops.map(s => ({id: s.id, name: s.name, active: s.active, users: s.users.length})), admins: [{id: 'demo', name: 'ID System', email: 'admin@exemplo.com', active: true}], platformAudit: demo.audit};
@@ -67,9 +74,12 @@ let audio;
 function listenKitchen() {
   if (!data?.shop) { known = null; return; }
   const now = new Set(openChecks(data.shop).flatMap(c => c.lines).filter(l => l.status === 'pendente').map(l => l.id));
-  if (known && ui.sound && ui.view === 'cozinha' && [...now].some(id => !known.has(id))) beep();
-  known = now;
+  // Pedido novo pelo link do cliente toca para quem atende (salão, delivery, caixa), não para a cozinha.
+  const asked = new Set(role() === 'kitchen' ? [] : openChecks(data.shop).flatMap(waitingRequests).map(r => r.id));
+  if (known && ui.sound && ((ui.view === 'cozinha' && [...now].some(id => !known.has(id))) || (ui.view !== 'cozinha' && [...asked].some(id => !knownAsks.has(id))))) beep();
+  known = now; knownAsks = asked;
 }
+let knownAsks = new Set();
 function beep() {
   try {
     audio ??= new AudioContext(); audio.resume();
@@ -93,9 +103,9 @@ function render() {
   if (!nav().includes(ui.view)) ui.view = nav()[0];
   const withCheck = ['salao', 'delivery'].includes(ui.view), ctx = context(), c = withCheck && currentCheck(), s = data.shop;
   if (withCheck && ui.check && !c) ui.check = null;
-  const kitchen = role() === 'kitchen', attention = s ? openChecks(s).filter(c => kitchen || !isDelivery(c)).flatMap(c => c.lines).filter(l => l.status === (kitchen ? 'pendente' : 'pronto')).length : 0;
+  const kitchen = role() === 'kitchen', attention = s ? openChecks(s).filter(c => kitchen || !isDelivery(c)).flatMap(c => c.lines).filter(l => l.status === (kitchen ? 'pendente' : 'pronto')).length + (kitchen ? 0 : openChecks(s).filter(c => !isDelivery(c) && waitingRequests(c).length).length) : 0;
   // No delivery, o aviso é de pedido pronto esperando entregador.
-  const waiting = s && !kitchen ? openDeliveries(s).filter(c => deliveryStep(c) === 'pronto').length : 0;
+  const waiting = s && !kitchen ? openDeliveries(s).filter(c => deliveryStep(c) === 'pronto' || waitingRequests(c).length).length : 0;
   const badge = k => k === 'delivery' ? (waiting ? '<em>' + waiting + '</em>' : '') : attention && ((k === 'salao' && !kitchen) || (k === 'cozinha' && kitchen)) ? '<em>' + attention + '</em>' : '';
   const links = nav().map(k => '<button type="button" data-act="nav" data-id="' + k + '"' + (ui.view === k ? ' aria-current="page"' : '') + '>' + icon(k) + '<span>' + navNames[k] + '</span>' + badge(k) + '</button>').join('');
   morph(root, '<div class="casca"><aside class="lado">' + logo + '<nav aria-label="Principal">' + links + '</nav><div class="quem"><b>' + e(s?.name || 'ID System') + '</b><small>' + e(data.me.name) + '</small></div></aside><main class="tela' + (ui.view === 'relatorios' ? ' bi' : '') + '" data-key="tela-' + ui.view + (c ? c.id : '') + '">'
@@ -303,7 +313,9 @@ const actions = {
     openModal({title: isDelivery(c) ? 'Fechar pedido' : 'Fechar comanda', submit: isDelivery(c) ? 'Fechar pedido' : 'Fechar comanda', body: '<p>' + e(tableName(data.shop, c)) + (isDelivery(c) ? ' fica concluído, com ' : ' fica livre, com ') + brl(total(c)) + ' recebidos.' + (c.phone ? ' O link do cliente para de funcionar.' : '') + '</p>', onSubmit: async () => { await act({type: 'close', check: id}); go({check: null}); flash('Comanda fechada.'); }});
   },
   print: () => window.print(),
-  preview: token => { const box = document.createElement('div'); box.className = 'previa'; box.innerHTML = '<div class="previa-topo">' + btn('Voltar para o sistema', 'endPreview', {ic: 'voltar'}) + '</div><div></div>'; document.body.append(box); startGuest(box.lastChild, async () => { const g = guestView(demoShop(), token); if (!g) throw Object.assign(Error(), {status: 410}); return g; }); $('button', box).onclick = () => { box.remove(); document.title = 'ID Eats'; }; },
+  preview: token => { const box = document.createElement('div'); box.className = 'previa'; box.innerHTML = '<div class="previa-topo">' + btn('Voltar para o sistema', 'endPreview', {ic: 'voltar'}) + '</div><div></div>'; document.body.append(box); startGuest(box.lastChild, async () => { const g = guestView(demoShop(), token); if (!g) throw Object.assign(Error(), {status: 410}); return g; }, null, items => demoGuestOrder(token, items).then(() => refresh())); $('button', box).onclick = () => { box.remove(); document.title = 'ID Eats'; }; },
+  async requestAccept(id) { const [check, request] = id.split('|'); await act({type: 'requestAccept', check, request}); flash('Pedido do cliente aceito e enviado.'); },
+  requestReject(id) { const [check, request] = id.split('|'); openModal({title: 'Recusar pedido do cliente', submit: 'Recusar', cancel: 'Voltar', danger: true, body: '<p>O cliente vê no link que a equipe não confirmou.</p>' + field('Motivo para o cliente', 'reason', {attrs: 'maxlength="100" placeholder="Opcional, ex.: acabou"'}), onSubmit: async a => { await act({type: 'requestReject', check, request, reason: a.reason}); flash('Pedido recusado.'); }}); },
   deliveryOpen: () => deliveryForm(null), deliveryEdit: id => deliveryForm(find(id)),
   dispatch(id) {
     const c = find(id), list = data.shop.couriers.filter(x => x.active !== false), rest = due(c);
@@ -439,7 +451,7 @@ root.addEventListener('submit', async ev => {
   const a = Object.fromEntries(new FormData(form)), button = $('[type=submit]', form), error = $('.erro', form); button.disabled = true; if (error) error.hidden = true;
   try {
     if (kind === 'login') { await api('login', a); await refresh(); }
-    else { await act({type: 'settings', waAuto: a.waAuto === 'on', waText: a.waText, waDeliveryText: a.waDeliveryText}); flash('Mensagens salvas.'); }
+    else { await act({type: 'settings', waAuto: a.waAuto === 'on', waText: a.waText, waDeliveryText: a.waDeliveryText, guestOrders: a.guestOrders}); flash('Ajustes salvos.'); }
   } catch (err) { if (error) { error.textContent = err.message; error.hidden = false; } else flash(err.message); } finally { button.disabled = false; }
 });
 
@@ -452,7 +464,8 @@ async function start() {
     if (r.ok) live = (await r.json().catch(() => ({}))).mode === 'production'; else if (r.status !== 404) throw Error('offline');
   }
   if (!live) { demo = demoLoad(); demoSave(); }
-  if (token) return startGuest(root, live ? () => api('guest?token=' + encodeURIComponent(token)) : async () => { demo = demoLoad(); for (const s of demo.shops) { const g = guestView(s, token); if (g) return g; } throw Object.assign(Error(), {status: 410}); }, live ? '/api/guest/events?token=' + encodeURIComponent(token) : null);
+  if (token) return startGuest(root, live ? () => api('guest?token=' + encodeURIComponent(token)) : async () => { demo = demoLoad(); for (const s of demo.shops) { const g = guestView(s, token); if (g) return g; } throw Object.assign(Error(), {status: 410}); }, live ? '/api/guest/events?token=' + encodeURIComponent(token) : null,
+    live ? (items, op) => api('guest/order', {token, items, op}) : items => demoGuestOrder(token, items));
   await refresh();
   // Reforço para quando o aviso em tempo real cai, e para os minutos na tela andarem.
   setInterval(() => { if (!data || document.hidden) return; if (live) refresh().catch(() => {}); else render(); }, 20000);

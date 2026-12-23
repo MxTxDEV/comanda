@@ -292,3 +292,25 @@ it('delivery: pedido com taxa do bairro, link no WhatsApp, cozinha sem endereço
   assert.equal(done.status, 'fechada'); assert.equal(done.courierName, 'Marcos'); assert.equal(done.address.street, 'Rua Um', 'o dono ainda vê o endereço nas últimas fechadas');
   assert.equal((await shop(cashier)).checks.find(c => c.id === check).address.street, undefined, 'para a equipe, pedido encerrado fica só com o bairro');
 });
+
+it('pedido pelo link: cliente pede sem login, equipe aceita, e o link não serve para outra comanda', async () => {
+  const {base, act, shop, call} = app;
+  let s = await shop(one); const table = s.tables.find(t => !s.checks.some(c => c.status === 'aberta' && c.table === t.id));
+  const {check} = await act(one, {type: 'open', table: table.id});
+  s = await shop(one); const c = s.checks.find(x => x.id === check), product = s.products[0].id;
+  const order = (body, status = 200, headers = {}) => call({}, 'guest/order', body, status, headers);
+  await order({token: c.token, items: [{product, qty: 1}]}, 403, {Origin: 'https://outro.example'});
+  await order({token: '00000000-0000-4000-8000-000000000000', items: [{product, qty: 1}]}, 404);
+  await order({token: c.token, items: [{product: 'nao-existe', qty: 1}]}, 400);
+  const op = randomUUID();
+  await order({token: c.token, op, items: [{product, qty: 2, note: 'Sem sal'}]}); await order({token: c.token, op, items: [{product, qty: 2}]});
+  const guest = await call({}, 'guest?token=' + c.token); assert.equal(guest.requests.length, 1, 'pedido repetido entra uma vez só'); assert(guest.menu.length > 0);
+  s = await shop(one); const r = s.checks.find(x => x.id === check).requests[0]; assert.equal(r.lines[0].note, 'Sem sal');
+  await act(one, {type: 'requestAccept', check, request: r.id});
+  assert.equal((await call({}, 'guest?token=' + c.token)).total, 2400);
+  await act(one, {type: 'pay', check, method: 'Pix', amount: 2400}); await act(one, {type: 'cancelLine', check, line: (await shop(one)).checks.find(x => x.id === check).lines[0].id, reason: 'teste'}, 400);
+  for (const l of (await shop(one)).checks.find(x => x.id === check).lines) for (const status of ['preparando', 'pronto', 'entregue']) await act(one, {type: 'stage', check, line: l.id, status});
+  await act(one, {type: 'close', check});
+  await order({token: c.token, items: [{product, qty: 1}]}, 410);
+  assert(base);
+});

@@ -509,3 +509,32 @@ dialog footer .btn[type=submit]{flex:2}
 .tipos-escolha{display:grid;gap:8px;margin-top:10px}
 .tipos-escolha .btn{justify-content:space-between;min-height:56px;font-size:1.0625rem}
 .produto small{display:block}
+
+/* Pedido pelo link do cliente: aviso para a equipe e cardápio na tela do cliente. */
+.pedido-link{display:grid;gap:10px;margin-bottom:10px}
+.pedido-link-item{border:2px solid var(--mostarda);background:var(--mostarda-clara);border-radius:10px;padding:12px}
+.pedido-link-item>b{display:flex;align-items:center;gap:6px;color:var(--mostarda-texto)}
+.pedido-link-item ul{margin:8px 0 0;display:grid;gap:4px}
+.pedido-link-item li{display:flex;justify-content:space-between;gap:10px}
+.cliente .abas{margin-top:18px}
+.cliente .busca{margin-top:14px}
+.pratos{display:grid;gap:10px;margin-top:12px}
+.prato{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:12px;align-items:center;background:var(--folha);border:1px solid var(--traco);border-radius:10px;padding:10px 12px}
+.prato.marcado{border-color:var(--brasa)}
+.prato .foto,.prato .figura{width:56px;height:56px;border-radius:8px;object-fit:cover;font-size:2rem;display:grid;place-items:center}
+.prato small{display:block;color:var(--cinza)}
+.prato .valor{display:block;font-weight:700}
+.no-pedido{font-size:.875rem;color:var(--brasa-texto);font-weight:600}
+.escolha{grid-column:1/-1;display:grid;gap:6px}
+.escolha .btn{justify-content:space-between}
+.barra-cliente{position:sticky;bottom:12px;width:100%;justify-content:space-between;margin-top:14px;min-height:54px;box-shadow:0 6px 24px #0004}
+.carrinho{display:grid;gap:10px}
+.carrinho li{background:var(--folha);border:1px solid var(--traco);border-radius:10px;padding:8px 12px}
+.carrinho input{margin-top:6px}
+.total-pedido{font-size:1.125rem}
+.aviso-link{margin-top:14px;padding:10px 12px;border-radius:8px;background:var(--afundado)}
+.aviso-link.ok{background:var(--verde-claro);color:var(--verde)}
+.enviados{display:grid;gap:6px}
+.enviados li{padding:8px 12px;border-radius:8px;background:var(--mostarda-clara)}
+.enviados li.recusado{background:var(--brasa-clara)}
+.enviados small{display:block}
