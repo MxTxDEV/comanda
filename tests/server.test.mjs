@@ -19,7 +19,7 @@ const freePort = async () => { const s = http.createServer(); await new Promise(
 const until = async (fn, message, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end;) { const v = await fn(); if (v) return v; await new Promise(r => setTimeout(r, 40)); } assert.fail(message); };
 async function boot(url, extra = {}) {
   const port = await freePort(), base = 'http://localhost:' + port;
-  const child = spawn(process.execPath, ['server.mjs'], {env: {...process.env, ROOT_EMAIL: 'root@example.test', ROOT_PASSWORD: PASSWORD, SECURE_COOKIE: 'false', PUBLIC_ORIGIN: base + '/', DATABASE_URL: url, SQLITE_PATH: '/nao-existe', PORT: String(port), EVOLUTION_API_URL: '', EVOLUTION_API_KEY: '', ...extra}, stdio: ['ignore', 'pipe', 'pipe']});
+  const child = spawn(process.execPath, ['server.mjs'], {env: {...process.env, ROOT_EMAIL: 'root@example.test', ROOT_PASSWORD: PASSWORD, SECURE_COOKIE: 'false', PUBLIC_ORIGIN: base + '/', TRUST_PROXY_IPS: '127.0.0.1', DATABASE_URL: url, SQLITE_PATH: '/nao-existe', PORT: String(port), EVOLUTION_API_URL: '', EVOLUTION_API_KEY: '', ...extra}, stdio: ['ignore', 'pipe', 'pipe']});
   let log = ''; child.stderr.on('data', d => log += d);
   await new Promise((ok, no) => { const t = setTimeout(() => no(Error('servidor não iniciou: ' + log)), 10000); child.stdout.on('data', d => { if (String(d).includes('iniciado')) { clearTimeout(t); ok(); } }); child.once('exit', () => { clearTimeout(t); no(Error('servidor encerrou: ' + log)); }); });
   const call = async (c, path, body, expected = 200, headers = {}) => {
@@ -253,16 +253,18 @@ it('fotos: sobe, aparece para o cliente, troca apaga a antiga e uma loja não us
   const {call, act, shop, base, login} = app, jpeg = n => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(3000, n), Buffer.from([0, 39, 92, 255])]);
   const send = async (c, body, type = 'image/jpeg', origin = base) => { const r = await fetch(base + '/api/photo', {method: 'POST', headers: {Origin: origin, 'Content-Type': type, Cookie: c.cookie || ''}, body}); return {status: r.status, ...await r.json()}; };
   assert.equal((await send({}, jpeg(1))).status, 401); assert.equal((await send(await login('attendant@example.test'), jpeg(1))).status, 403); assert.equal((await send(one, jpeg(1), 'image/jpeg', 'https://outro.test')).status, 403);
-  assert.equal((await send(one, Buffer.from('<svg onload=alert(1)>'.repeat(20)), 'image/svg+xml')).status, 400); assert.equal((await send(one, Buffer.alloc(1600000, 1))).status, 400);
+  assert.equal((await send(one, Buffer.from('<svg onload=alert(1)>'.repeat(20)), 'image/svg+xml')).status, 415); assert.equal((await send(one, Buffer.alloc(1600000, 1))).status, 400);
   const first = (await send(one, jpeg(1))).photo, s = await shop(one), p = s.products[0], save = (c, photo, status) => act(c, {type: 'product', id: p.id, name: p.name, category: p.category, price: p.price, icon: p.icon, photo}, status);
-  await save(one, first); let r = await fetch(base + '/foto/' + first); assert.equal(r.headers.get('content-type'), 'image/jpeg'); assert.match(r.headers.get('cache-control'), /immutable/); assert(Buffer.from(await r.arrayBuffer()).equals(jpeg(1)), 'bytes iguais aos enviados');
+  await save(one, first); const photo = (id, c = one, token = '') => fetch(base + '/foto/' + id + (token ? '?token=' + token : ''), {headers: {Cookie: c.cookie || ''}});
+  assert.equal((await photo(first, {})).status, 404); let r = await photo(first); assert.equal(r.headers.get('content-type'), 'image/jpeg'); assert.match(r.headers.get('cache-control'), /no-store/); assert(Buffer.from(await r.arrayBuffer()).equals(jpeg(1)), 'bytes iguais aos enviados');
   await act(one, {type: 'product', id: p.id, name: p.name, category: p.category, price: p.price}); assert.equal((await shop(one)).products[0].photo, first, 'editar sem mexer na foto não apaga');
   const other = await login('root@example.test'); await call(other, 'platform', {type: 'create', shop: 'tres', name: 'Dono', email: 'tres@example.test', password: PASSWORD}); const three = await login('tres@example.test'), q = (await shop(three)).products[0];
   await act(three, {type: 'product', id: q.id, name: q.name, category: q.category, price: q.price, photo: first}, 400); await act(one, {type: 'product', id: p.id, name: p.name, category: p.category, price: p.price, photo: 'data:image/png;base64,AAAA'}, 400);
   const at = await shop(one), {check} = await act(one, {type: 'open', table: at.tables.find(t => !at.checks.some(c => c.status === 'aberta' && c.table === t.id)).id}), c = (await shop(one)).checks.find(c => c.id === check);
   await act(one, {type: 'add', check, product: p.id, qty: 1}); assert.equal((await call({}, 'guest?token=' + c.token)).lines[0].photo, first);
-  const second = (await send(one, jpeg(2))).photo; await save(one, second); assert.equal((await fetch(base + '/foto/' + first)).status, 404); assert.equal((await fetch(base + '/foto/' + second)).status, 200);
-  await save(one, ''); assert.equal((await fetch(base + '/foto/' + second)).status, 404); assert.equal((await fetch(base + '/foto/' + randomUUID())).status, 404);
+  assert.equal((await photo(first, three)).status, 404); assert.equal((await photo(first, {}, c.token)).status, 200); assert.equal((await photo(first, {}, randomUUID())).status, 404);
+  const second = (await send(one, jpeg(2))).photo; await save(one, second); assert.equal((await photo(first)).status, 404); assert.equal((await photo(second)).status, 200); assert.equal((await photo(second, {}, c.token)).status, 200);
+  await save(one, ''); assert.equal((await photo(second)).status, 404); assert.equal((await photo(randomUUID())).status, 404);
 });
 
 it('delivery: pedido com taxa do bairro, link no WhatsApp, cozinha sem endereço, saída, entrega e fechamento', async () => {
@@ -313,4 +315,32 @@ it('pedido pelo link: cliente pede sem login, equipe aceita, e o link não serve
   await act(one, {type: 'close', check});
   await order({token: c.token, items: [{product, qty: 1}]}, 410);
   assert(base);
+});
+
+
+it('segurança: mesmo op em duas empresas não revela nem impede operações; foto exige sessão ou link ativo', async () => {
+  const db = await newDatabase(); let local;
+  try {
+    local = await boot(db.url, {TRUST_PROXY_IPS: ''});
+    const {call, login, shop, act, base} = local, root = await login('root@example.test');
+    for (const name of ['alfa', 'beta']) await call(root, 'platform', {type: 'create', shop: name, name: 'Dono', email: name + '@example.test', password: PASSWORD});
+    const a = await login('alfa@example.test'), b = await login('beta@example.test'), sa = await shop(a), sb = await shop(b), op = randomUUID();
+    const ca = await act(a, {type: 'open', table: sa.tables[0].id, op});
+    const cb = await act(b, {type: 'open', table: sb.tables[0].id, op});
+    assert.notEqual(ca.check, cb.check);
+    assert.equal((await act(a, {type: 'open', table: sa.tables[0].id, op})).check, ca.check);
+    assert.equal((await shop(a)).checks.length, 1);
+    await call({}, 'login', {email: 'alfa@example.test', password: PASSWORD}, 200);
+    for (let i = 0; i < 10; i++) await call({}, 'login', {email: 'alfa@example.test', password: 'errada'}, 401, {'X-Forwarded-For': '203.0.113.' + (i + 1)});
+    await call({}, 'login', {email: 'alfa@example.test', password: PASSWORD}, 429, {'X-Forwarded-For': '203.0.113.99'});
+    const payload = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(3000, 1)]);
+    let r = await fetch(base + '/api/photo', {method: 'POST', headers: {Origin: base, 'Content-Type': 'image/jpeg', Cookie: a.cookie}, body: payload});
+    assert.equal(r.status, 200); const {photo} = await r.json(), p = sa.products[0];
+    await act(a, {type: 'product', id: p.id, name: p.name, category: p.category, price: p.price, photo});
+    const token = (await shop(a)).checks[0].token, other = (await shop(b)).checks[0].token;
+    const read = (c, tok) => fetch(base + '/foto/' + photo + (tok ? '?token=' + tok : ''), {headers: {Cookie: c?.cookie || ''}});
+    assert.equal((await read(a)).status, 200); assert.equal((await read(b)).status, 404);
+    assert.equal((await read(null, other)).status, 404); assert.equal((await read(null, token)).status, 200);
+    await act(a, {type: 'discard', check: ca.check}); assert.equal((await read(null, token)).status, 404);
+  } finally { await local?.stop(); await db.drop(); }
 });

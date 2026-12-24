@@ -144,7 +144,7 @@ export function report(checks, from, to) {
   const within = value => { const d = dayOf(value); return d >= from && d <= to; };
   const payments = checks.flatMap(livePayments).filter(p => within(p.at));
   const closed = checks.filter(c => c.status === 'fechada' && within(c.closedAt) && total(c) > 0);
-  const items = {}, days = {};
+  const items = Object.create(null), days = Object.create(null);
   for (let t = Date.parse(from + 'T12:00:00Z'), end = Date.parse(to + 'T12:00:00Z'), i = 0; t <= end && i < 400; t += 86400000, i++) days[new Date(t).toISOString().slice(0, 10)] = 0;
   for (const p of payments) days[dayOf(p.at)] += p.amount;
   for (const l of closed.flatMap(liveLines)) { const it = items[l.name] ??= {name: l.name, qty: 0, value: 0}; it.qty += l.qty; it.value += l.qty * l.price; }
@@ -234,7 +234,7 @@ const roles = {
   guest: ['guestOrder'],
   cashier: ['requestAccept','requestReject','stage','deliver','contact','discard','pay','close','shiftOpen','movement','shiftClose','deliveryOpen','deliveryEdit','dispatch','courierSet','deliveryBack','deliveryDone']
 };
-export const can = (role, type) => !!roles[role]?.includes(type);
+export const can = (role, type) => typeof role === 'string' && Object.hasOwn(roles, role) && roles[role].includes(type);
 export const nextStage = {pendente: 'preparando', preparando: 'pronto', pronto: 'entregue'};
 export const previousStage = {preparando: 'pendente', pronto: 'preparando', entregue: 'pronto'};
 const stageName = {pendente: 'Recebido', preparando: 'Em preparo', pronto: 'Pronto', entregue: 'Entregue'};
@@ -396,7 +396,7 @@ export function apply(s, a, role = 'owner', actor = 'Demonstração') {
       if (!text.includes('{link}')) fail('A mensagem precisa ter {link}, onde entra o link da comanda.');
       if (!delivery.includes('{link}')) fail('A mensagem do delivery precisa ter {link}, onde entra o link do pedido.');
       const guest = a.guestOrders === undefined ? s.settings.guestOrders : a.guestOrders;
-      if (!guestModes[guest]) fail('Escolha como recebe pedidos pelo link.');
+      if (typeof guest !== 'string' || !Object.hasOwn(guestModes, guest)) fail('Escolha como recebe pedidos pelo link.');
       Object.assign(s.settings, {waAuto: a.waAuto === true, waText: text, waDeliveryText: delivery, guestOrders: guest}); break;
     }
     case 'deliveryOpen': {

@@ -6,16 +6,16 @@ const route = [['recebido', 'Recebido'], ['preparando', 'Em preparo'], ['pronto'
 /** Linha do tempo do delivery: o cliente vê em que etapa o pedido está, sem dado de ninguém. */
 const track = step => { const at = route.findIndex(([k]) => k === step); return '<ol class="etapas cliente-etapas">' + route.map(([k, n], i) => '<li class="' + (i < at ? 'feito' : i === at ? 'agora' : '') + '"' + (i === at ? ' aria-current="step"' : '') + '>' + e(n) + '</li>').join('') + '</ol>'; };
 const message = (title, text) => '<div class="conta-fim"><h1>' + e(title) + '</h1><p>' + e(text) + '</p></div>';
-const tabsHtml = (list, current) => '<div class="abas" role="tablist">' + list.map(([k, n]) => '<button type="button" role="tab" aria-selected="' + (k === current) + '" data-g="tab" data-id="' + k + '">' + e(n) + '</button>').join('') + '</div>';
+const tabsHtml = (list, current) => '<div class="abas" role="tablist">' + list.map(([k, n]) => '<button type="button" role="tab" aria-selected="' + (k === current) + '" data-g="tab" data-id="' + e(k) + '">' + e(n) + '</button>').join('') + '</div>';
 const cartCount = cart => [...cart.values()].reduce((n, i) => n + i.qty, 0);
 const cartTotal = cart => [...cart.values()].reduce((n, i) => n + i.qty * i.price, 0);
 const plain = t => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 /** A conta: valor, etapa de cada item e os pedidos que o cliente mandou pelo link. */
-function contaHtml(g) {
+function contaHtml(g, token) {
   const coming = g.lines.filter(l => l.status !== 'entregue').sort((a, b) => order.indexOf(b.status) - order.indexOf(a.status)), done = g.lines.filter(l => l.status === 'entregue');
   const delivery = g.kind === 'delivery', words = delivery ? {pendente: 'A cozinha recebeu', preparando: 'Na brasa', pronto: 'Pronto, esperando o entregador', entregue: g.step === 'saiu' ? 'Com o entregador' : 'Entregue'} : {pendente: 'A cozinha recebeu', preparando: 'Na brasa', pronto: 'Saindo para a mesa', entregue: 'Entregue'};
-  const item = l => '<li class="' + l.status + (l.photo ? ' com-foto' : '') + '">' + piece(l.status) + '<div><b>' + l.qty + '× ' + e(l.name) + '</b><small>' + words[l.status] + ', pedido às ' + time(l.createdAt) + '</small></div>' + (l.photo ? figure(l) : '') + '<span class="valor">' + brl(l.qty * l.price) + '</span></li>';
+  const item = l => '<li class="' + l.status + (l.photo ? ' com-foto' : '') + '">' + piece(l.status) + '<div><b>' + l.qty + '× ' + e(l.name) + '</b><small>' + words[l.status] + ', pedido às ' + time(l.createdAt) + '</small></div>' + (l.photo ? figure(l, '', token) : '') + '<span class="valor">' + brl(l.qty * l.price) + '</span></li>';
   const sent = (g.requests || []).filter(r => r.status === 'aguardando' || r.status === 'recusado').slice(-5).reverse();
   return '<section class="conta-valor"><span>' + (g.due || !g.total ? 'Falta pagar' : 'Conta paga') + '</span><strong>' + brl(g.due || !g.total ? g.due : g.total) + '</strong>' + (g.paid && g.due ? '<small>Total ' + brl(g.total) + ', já pago ' + brl(g.paid) + '</small>' : '') + (delivery && g.fee ? '<small>Inclui ' + brl(g.fee) + ' de taxa de entrega</small>' : '') + '</section>' + (delivery ? track(g.step) : '')
     + (sent.length ? '<section><h2>Pedidos que você mandou</h2><ul class="enviados">' + sent.map(r => '<li class="' + r.status + '"><b>' + (r.status === 'aguardando' ? 'Esperando a equipe confirmar' : 'A equipe não confirmou' + (r.reason ? ': ' + e(r.reason) : '')) + '</b><small>' + e(r.lines.map(l => l.qty + '× ' + l.name).join(', ')) + ', às ' + time(r.at) + '</small></li>').join('') + '</ul></section>' : '')
@@ -29,7 +29,7 @@ function menuHtml(g, st) {
   const inCart = id => [...st.cart.values()].filter(i => i.product === id).reduce((n, i) => n + i.qty, 0);
   const product = p => {
     const q = inCart(p.id), open = st.pick === p.id && p.options.length;
-    return '<li class="prato' + (q ? ' marcado' : '') + '" data-key="' + p.id + '">' + figure(p) + '<div><b>' + e(p.name) + '</b>' + (p.description ? '<small>' + e(p.description) + '</small>' : '') + '<span class="valor">' + (p.options.length ? 'a partir de ' : '') + brl(p.price) + '</span>' + (q ? '<span class="no-pedido">' + q + ' no pedido</span>' : '') + '</div>'
+    return '<li class="prato' + (q ? ' marcado' : '') + '" data-key="' + p.id + '">' + figure(p, '', st.token) + '<div><b>' + e(p.name) + '</b>' + (p.description ? '<small>' + e(p.description) + '</small>' : '') + '<span class="valor">' + (p.options.length ? 'a partir de ' : '') + brl(p.price) + '</span>' + (q ? '<span class="no-pedido">' + q + ' no pedido</span>' : '') + '</div>'
       + (can ? '<button type="button" class="btn ' + (open ? '' : 'principal') + '" data-g="' + (p.options.length ? 'pick' : 'add') + '" data-id="' + p.id + '" aria-label="' + e((p.options.length ? 'Escolher ' : 'Adicionar ') + p.name) + '"><span>' + (open ? 'Fechar' : p.options.length ? 'Escolher' : 'Adicionar') + '</span></button>' : '')
       + (open ? '<div class="escolha">' + p.options.map(o => '<button type="button" class="btn" data-g="add" data-id="' + e(p.id + '|' + o.id) + '"><span>' + e(o.name) + '</span><b>' + brl(o.price) + '</b></button>').join('') + '</div>' : '') + '</li>';
   };
@@ -50,23 +50,23 @@ function cartHtml(g, st) {
     + '<p class="fraco">' + (g.ordering === 'direct' ? 'O pedido vai direto para a cozinha e entra na sua conta.' : 'A equipe confirma e manda para a cozinha. O valor entra na sua conta.') + '</p>';
 }
 
-export function guestHtml(g, {offline = false, updated = Date.now(), tab = 'conta', cart = new Map(), category = 'Todos', query = '', pick = '', busy = false, error = '', notice = ''} = {}) {
-  const delivery = g.kind === 'delivery', menu = g.menu?.length > 0, can = menu && g.ordering && g.ordering !== 'off', st = {cart, category, query, pick, busy, error};
+export function guestHtml(g, {offline = false, updated = Date.now(), tab = 'conta', cart = new Map(), category = 'Todos', query = '', pick = '', busy = false, error = '', notice = '', token = ''} = {}) {
+  const delivery = g.kind === 'delivery', menu = g.menu?.length > 0, can = menu && g.ordering && g.ordering !== 'off', st = {cart, category, query, pick, busy, error, token};
   const current = !menu ? 'conta' : tab === 'pedido' && !can ? 'cardapio' : tab, list = [['conta', delivery ? 'Meu pedido' : 'Minha conta'], ['cardapio', 'Cardápio'], ...(can ? [['pedido', 'Pedir' + (cart.size ? ' (' + cartCount(cart) + ')' : '')]] : [])];
   return '<header><p>' + e(g.shop) + '</p><h1>' + e(g.table) + '</h1><p class="ao-vivo' + (offline ? ' caiu' : '') + '"><i></i>' + (offline ? 'Sem conexão. Valores das ' + time(updated) : 'Atualiza sozinha') + '</p></header>'
     + (notice ? '<p class="aviso-link ok" role="status">' + e(notice) + '</p>' : '')
     + (menu ? tabsHtml(list, current) : '')
-    + (current === 'cardapio' ? menuHtml(g, st) : current === 'pedido' ? cartHtml(g, st) : contaHtml(g))
+    + (current === 'cardapio' ? menuHtml(g, st) : current === 'pedido' ? cartHtml(g, st) : contaHtml(g, token))
     + '<footer><p>' + (delivery ? 'Dúvidas sobre o pedido? Responda a mensagem no WhatsApp. Este link para de funcionar quando o pedido for concluído.' : can ? 'Para pagar, chame alguém da equipe. Este link para de funcionar quando a conta for fechada.' : 'Para pedir ou pagar, chame alguém da equipe. Este link para de funcionar quando a conta for fechada.') + '</p>' + logo + '</footer>';
 }
 
 /** `load` devolve a comanda, ou lança erro com `status` 404/410 quando o link não vale mais. `order` manda o pedido do cliente. */
-export function startGuest(root, load, streamUrl, order) {
+export function startGuest(root, load, streamUrl, order, token = '') {
   let last = null, updated = 0, ended = false, stream, timer, noticeTimer;
   const st = {tab: 'conta', cart: new Map(), category: 'Todos', query: '', pick: '', busy: false, error: '', notice: ''};
   document.title = 'Sua comanda';
   const show = html => morph(root, '<main class="cliente">' + html + '</main>');
-  const draw = (offline = false) => { if (last && !ended) show(guestHtml(last, {...st, offline, updated})); };
+  const draw = (offline = false) => { if (last && !ended) show(guestHtml(last, {...st, offline, updated, token})); };
   const end = status => { ended = true; stream?.close(); clearInterval(timer); show(status === 404 ? message('Link inválido', 'Peça um link novo para a equipe.') : message('Conta encerrada', 'Obrigado pela visita! O link desta comanda não está mais ativo.')); };
   async function update() {
     if (ended) return;

@@ -7,7 +7,7 @@ const money = (n, cls = '') => '<span class="valor ' + cls + '">' + brl(n) + '</
 const head = (title, side = '', back = '') => '<header class="topo">' + back + '<h1>' + e(title) + '</h1><div class="acoes">' + side + '</div></header>';
 const figures = list => '<dl class="numeros">' + list.map(([label, value]) => '<div><dt>' + e(label) + '</dt><dd>' + e(value) + '</dd></div>').join('') + '</dl>';
 const row = (main, sub, side = '', key = '') => '<div class="linha"' + (key ? ' data-key="' + e(key) + '"' : '') + '><div><b>' + main + '</b>' + (sub ? '<small>' + sub + '</small>' : '') + '</div><div class="acoes">' + side + '</div></div>';
-const tabs = (list, current, act) => '<div class="abas" role="tablist">' + list.map(([k, n]) => '<button type="button" role="tab" aria-selected="' + (k === current) + '" data-act="' + act + '" data-id="' + k + '">' + e(n) + '</button>').join('') + '</div>';
+const tabs = (list, current, act) => '<div class="abas" role="tablist">' + list.map(([k, n]) => '<button type="button" role="tab" aria-selected="' + (k === current) + '" data-act="' + e(act) + '" data-id="' + e(k) + '">' + e(n) + '</button>').join('') + '</div>';
 
 /* ---------- Salão ---------- */
 /** A frase que diz o que esta mesa precisa agora. */

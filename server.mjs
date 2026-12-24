@@ -9,10 +9,12 @@ import {insights, previous} from './public/bi.mjs';
 import {query, one, tx, init, end, getShop, insertShop, saveShop, syncLink, checksSince, previousOp, recordOp, cleanup, imageType, addPhoto, getPhoto, hasPhoto, countPhotos, dropPhoto} from './lib/db.mjs';
 import * as live from './lib/live.mjs';
 import * as wa from './lib/whatsapp.mjs';
+import {canonicalOrigin, trustedProxyIps, clientIp, createLimiter, uuid, mediaType} from './lib/security.mjs';
 
 const scrypt = promisify(scryptCb);
 const insecure = process.env.SECURE_COOKIE === 'false';
-const publicOrigin = (process.env.PUBLIC_ORIGIN || '').trim().replace(/\/+$/, '');
+const publicOrigin = canonicalOrigin(process.env.PUBLIC_ORIGIN, insecure);
+const trustedProxies = trustedProxyIps(process.env.TRUST_PROXY_IPS);
 const HOURS12 = 12 * 3600000;
 
 /* ---------- Senhas, usuários e sessões ---------- */
@@ -47,15 +49,9 @@ const audit = (u, action, shop, details) => query('INSERT INTO comanda.platform_
 const shopAudit = (s, u, type, details) => s.audit.unshift({id: uid(), at: new Date().toISOString(), actor: actorOf(u), type, details});
 
 /* ---------- Limite de tentativas de login ---------- */
-const attempts = new Map();
-const privateIp = ip => /^(::1$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|f[cd])/i.test(ip);
-/** Atrás do proxy (Coolify/Traefik) o IP real é o último de X-Forwarded-For; exposto direto, o cabeçalho é ignorado. */
-function clientIp(req) {
-  const direct = (req.socket.remoteAddress || '').replace(/^::ffff:/, ''), forwarded = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
-  return privateIp(direct) && forwarded ? forwarded : direct;
-}
-function blocked(key, limit) { const x = attempts.get(key); return !!x && x.until > Date.now() && x.n >= limit; }
-function countAttempt(key) { const x = attempts.get(key); if (x && x.until > Date.now()) x.n++; else attempts.set(key, {n: 1, until: Date.now() + 600000}); }
+const attempts = createLimiter();
+let authInFlight = 0;
+const authLog = result => console.info(JSON.stringify({event: 'auth.login', result, at: new Date().toISOString()}));
 
 /* ---------- Respostas e arquivos ---------- */
 const reply = (res, status, obj) => { res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'}); res.end(JSON.stringify(obj)); };
@@ -108,12 +104,13 @@ async function reportOf(s, kind) {
 }
 async function state(u) {
   const id = shopOf(u), me = {id: u.id, name: u.name, email: u.email, role: u.role, support: u.support};
+  if (!id && !isRoot(u)) throw new Aviso('Estabelecimento inválido. Fale com o suporte.');
   if (!id) return {me,
     shops: await query("SELECT s.id, s.data->>'name' AS name, (s.data->>'active')::boolean AS active, (SELECT count(*) FROM comanda.users WHERE shop=s.id AND active) AS users FROM comanda.shops s ORDER BY lower(s.data->>'name')"),
     admins: await query("SELECT id,name,email,active FROM comanda.users WHERE role='super' ORDER BY active DESC, lower(name)"),
     platformAudit: await query("SELECT a.action,a.at,a.details,u.name AS actor,s.data->>'name' AS shop FROM comanda.platform_audit a LEFT JOIN comanda.shops s ON s.id=a.shop LEFT JOIN comanda.users u ON u.id=a.actor ORDER BY a.at DESC LIMIT 100")};
   const s = await getShop(id), role = roleOf(u);
-  if (!s || (!s.active && !isRoot(u))) throw new Aviso('Estabelecimento suspenso. Fale com o suporte.');
+  if (!s || !s.active) throw new Aviso('Estabelecimento suspenso. Fale com o suporte.');
   if (role === 'owner') s.users = await query('SELECT id,name,email,role,active FROM comanda.users WHERE shop=$1 ORDER BY active DESC, lower(name)', [id]);
   const shop = shopView(s, role);
   if (role !== 'kitchen') { const messages = await wa.lastMessages(id); for (const c of shop.checks) if (c.status === 'aberta') c.wa = messages[c.id] || null; }
@@ -122,7 +119,7 @@ async function state(u) {
 }
 
 const server = http.createServer(async (req, res) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
   if (!insecure) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
   try {
@@ -131,10 +128,21 @@ const server = http.createServer(async (req, res) => {
       if (!get && req.method !== 'HEAD') return reply(res, 405, {error: 'Método inválido.'});
       if (/^\/c\/[-a-f0-9]{36}$/.test(p)) return sendFile(req, res, guestIndex);
       const photo = p.match(/^\/foto\/([-a-f0-9]{36})$/)?.[1];
-      if (photo) {
-        const f = await getPhoto(photo); if (!f) return reply(res, 404, {error: 'Foto não encontrada.'});
-        // O endereço muda quando a foto muda, então o aparelho pode guardar para sempre.
-        res.writeHead(200, {'Content-Type': f.type, 'Content-Length': f.data.length, 'Cache-Control': 'public, max-age=31536000, immutable'});
+      if (uuid(photo)) {
+        // O cardápio do cliente só pode abrir imagens presentes na sua própria comanda, enquanto o link está ativo.
+        const guestToken = target.searchParams.get('token');
+        let photoShop;
+        if (uuid(guestToken)) {
+          const link = await one('SELECT shop,check_id,open FROM comanda.links WHERE token=$1', [guestToken]);
+          const s = link?.open ? await getShop(link.shop) : null, view = s ? guestView(s, guestToken) : null;
+          if (view && [...view.lines, ...view.menu].some(x => x.photo === photo)) photoShop = link.shop;
+        } else {
+          const viewer = await session(req);
+          if (viewer && roleOf(viewer) !== 'kitchen') photoShop = shopOf(viewer);
+        }
+        const f = photoShop && await getPhoto(photo, photoShop);
+        if (!f) return reply(res, 404, {error: 'Foto não encontrada.'});
+        res.writeHead(200, {'Content-Type': f.type, 'Content-Length': f.data.length, 'Cache-Control': 'private, no-store'});
         return res.end(req.method === 'HEAD' ? undefined : f.data);
       }
       const f = files.get(p === '/' ? '/index.html' : p);
@@ -146,51 +154,64 @@ const server = http.createServer(async (req, res) => {
     /* Cliente, pelo link da comanda */
     if ((p === '/api/guest' || p === '/api/guest/events') && get) {
       const token = target.searchParams.get('token') || '';
-      const link = /^[-a-f0-9]{36}$/.test(token) ? await one('SELECT shop,check_id,open FROM comanda.links WHERE token=$1', [token]) : null;
+      const link = uuid(token) ? await one('SELECT shop,check_id,open FROM comanda.links WHERE token=$1', [token]) : null;
       if (!link) return reply(res, 404, {error: 'Link inválido.'});
-      const view = link.open ? guestView(await getShop(link.shop), token) : null;
+      const s = link.open ? await getShop(link.shop) : null, view = s ? guestView(s, token) : null;
       if (!view) return reply(res, 410, {error: 'Comanda encerrada.'});
       if (p === '/api/guest') return reply(res, 200, view);
       const valid = async () => !!await one("SELECT 1 FROM comanda.links l JOIN comanda.shops s ON s.id=l.shop WHERE l.token=$1 AND l.open AND (s.data->>'active')::boolean", [token]);
-      if (!live.joinGuest(link.check_id, res, valid)) return reply(res, 429, {error: 'Muitas telas abertas neste link.'});
+      if (!live.joinGuest(link.shop, link.check_id, res, valid)) return reply(res, 429, {error: 'Muitas telas abertas neste link.'});
       return;
     }
 
     if (req.method === 'POST') {
       const expected = publicOrigin || (insecure ? 'http' : 'https') + '://' + req.headers.host;
       if (req.headers.origin !== expected) return reply(res, 403, {error: 'Endereço não autorizado. Confira PUBLIC_ORIGIN.'});
-      if (!String(req.headers['content-type']).startsWith(p === '/api/photo' ? 'image/' : 'application/json')) return reply(res, 415, {error: 'Pedido inválido.'});
+      if (!(p === '/api/photo' ? ['image/jpeg', 'image/png', 'image/webp'].includes(mediaType(req.headers['content-type'])) : mediaType(req.headers['content-type']) === 'application/json')) return reply(res, 415, {error: 'Pedido inválido.'});
     }
     /* Cliente pede pelo link: sem login, só com o link válido da comanda aberta. */
     if (p === '/api/guest/order' && req.method === 'POST') {
-      const a = await body(req), token = typeof a.token === 'string' && /^[-a-f0-9]{36}$/.test(a.token) ? a.token : '', ip = clientIp(req);
-      if (blocked('pedido ' + ip, 40) || blocked('link ' + token, 12)) return reply(res, 429, {error: 'Muitos pedidos seguidos. Aguarde alguns minutos ou chame alguém da equipe.'});
-      countAttempt('pedido ' + ip); countAttempt('link ' + token);
+      const a = await body(req), token = uuid(a.token) ? a.token : '', ip = clientIp(req, trustedProxies);
+      if (!attempts.reserve([['pedido ' + ip, 40], ...(token ? [['link ' + token, 12]] : [])])) return reply(res, 429, {error: 'Muitos pedidos seguidos. Aguarde alguns minutos ou chame alguém da equipe.'});
       const link = token ? await one('SELECT shop,check_id,open FROM comanda.links WHERE token=$1', [token]) : null;
       if (!link) return reply(res, 404, {error: 'Link inválido.'});
       if (!link.open) return reply(res, 410, {error: 'Comanda encerrada.'});
       await tx(async () => {
         const s = await getShop(link.shop, true), c = s?.checks.find(c => c.id === link.check_id && c.token === token && c.status === 'aberta');
         if (!c || !s.active) throw new Aviso('Esta comanda não está mais aberta.');
-        if (await previousOp(a.op)) return;
+        const scope = [s.id, 'guest', c.id];
+        if (await previousOp(scope, a.op)) return;
         apply(s, {type: 'guestOrder', check: c.id, items: a.items}, 'guest', 'Cliente pelo link');
-        await saveShop(s); await recordOp(a.op, c.id);
+        await saveShop(s); await recordOp(scope, a.op, c.id);
       });
       live.publish(link.shop, link.check_id);
       return reply(res, 200, {ok: true});
     }
     if (p === '/api/login' && req.method === 'POST') {
-      const a = await body(req), mail = email(a.email), ip = clientIp(req), byIp = 'ip ' + ip, byUser = 'usuario ' + ip + ' ' + mail;
-      if (blocked(byIp, 60) || blocked(byUser, 10)) return reply(res, 429, {error: 'Muitas tentativas. Aguarde 10 minutos.'});
-      const u = await one('SELECT * FROM comanda.users WHERE email=$1 AND active', [mail]);
-      const ok = await checkPassword(typeof a.password === 'string' ? a.password.slice(0, 200) : '', u?.password || nobody);
-      if (!u || !ok) { countAttempt(byIp); countAttempt(byUser); return reply(res, 401, {error: 'E-mail ou senha incorretos.'}); }
-      if (u.shop && !(await getShop(u.shop))?.active) return reply(res, 403, {error: 'Estabelecimento suspenso. Fale com o suporte.'});
-      attempts.delete(byUser);
-      const token = randomBytes(32).toString('hex');
-      await query('INSERT INTO comanda.sessions VALUES($1,$2,$3,NULL)', [sha(token), u.id, Date.now() + HOURS12]);
-      cookie(res, token, HOURS12 / 1000);
-      return reply(res, 200, {ok: true});
+      const a = await body(req), mail = email(a.email), ip = clientIp(req, trustedProxies), byIp = 'ip ' + ip, byUser = 'usuario ' + ip + ' ' + mail, byAccount = 'conta ' + mail;
+      if (authInFlight >= 8 || !attempts.reserve([[byIp, 60], [byUser, 10], [byAccount, 40]])) {
+        authLog('limitado'); return reply(res, 429, {error: 'Muitas tentativas. Aguarde 10 minutos.'});
+      }
+      authInFlight++;
+      try {
+        const u = await one('SELECT * FROM comanda.users WHERE email=$1 AND active', [mail]);
+        const ok = await checkPassword(typeof a.password === 'string' ? a.password.slice(0, 200) : '', u?.password || nobody);
+        if (!u || !ok) { authLog('rejeitado'); return reply(res, 401, {error: 'E-mail ou senha incorretos.'}); }
+        if (u.shop && !(await getShop(u.shop))?.active) return reply(res, 403, {error: 'Estabelecimento suspenso. Fale com o suporte.'});
+        // Confere se a conta/senha continuam válidas após o cálculo de scrypt.
+        const token = randomBytes(32).toString('hex');
+        const created = await tx(async () => {
+          if (u.shop && !(await getShop(u.shop, true))?.active) return false;
+          if (!await one('SELECT 1 FROM comanda.users WHERE id=$1 AND active AND password=$2 FOR SHARE', [u.id, u.password])) return false;
+          await query('INSERT INTO comanda.sessions(token,user_id,expires,support) VALUES($1,$2,$3,NULL)', [sha(token), u.id, Date.now() + HOURS12]);
+          return true;
+        });
+        if (!created) { authLog('rejeitado'); return reply(res, 401, {error: 'E-mail ou senha incorretos.'}); }
+        attempts.clear(byUser); attempts.clear(byAccount);
+        authLog('aceito');
+        cookie(res, token, HOURS12 / 1000);
+        return reply(res, 200, {ok: true});
+      } finally { authInFlight--; }
     }
 
     const u = await session(req);
@@ -199,7 +220,11 @@ const server = http.createServer(async (req, res) => {
     const ownShop = async lock => { const s = shopId && await getShop(shopId, lock); if (!s) throw new Aviso('Selecione um estabelecimento.'); if (!s.active) throw new Aviso('Estabelecimento suspenso.'); return s; };
     if (get) {
       if (p === '/api/state') return reply(res, 200, await state(u));
-      if (p === '/api/events' && shopId) return live.joinStaff(shopId, res, async () => { const x = await findSession(u.token); return !!x && shopOf(x) === shopId; });
+      if (p === '/api/events' && shopId) {
+        await ownShop();
+        if (!live.joinStaff(shopId, u.token, res, async () => { const x = await findSession(u.token); return !!x && shopOf(x) === shopId && !!(await getShop(shopId))?.active; })) return reply(res, 429, {error: 'Muitas telas abertas. Feche uma aba e tente novamente.'});
+        return;
+      }
       if (p === '/api/report') {
         if (!['owner', 'cashier'].includes(role)) return reply(res, 403, {error: 'Sem permissão.'});
         const kind = target.searchParams.get('periodo');
@@ -213,9 +238,9 @@ const server = http.createServer(async (req, res) => {
       if (!can(role, 'product')) return reply(res, 403, {error: 'Sem permissão.'});
       await ownShop();
       const data = await bytes(req, 1500000, 'Foto grande demais. Escolha outra.'), type = imageType(data);
-      if (!type) throw new Aviso('Formato não aceito. Use uma foto em JPG, PNG ou WebP.');
-      if (await countPhotos(shopId) >= 1000) throw new Aviso('Limite de fotos da loja atingido.');
-      const id = uid(); await addPhoto(id, shopId, type, data);
+      if (!type || type !== mediaType(req.headers['content-type'])) throw new Aviso('Formato não aceito. Use uma foto em JPG, PNG ou WebP.');
+      const id = uid();
+      await tx(async () => { await ownShop(true); if (await countPhotos(shopId) >= 1000) throw new Aviso('Limite de fotos da loja atingido.'); await addPhoto(id, shopId, type, data); });
       return reply(res, 200, {photo: id});
     }
     const a = await body(req);
@@ -226,10 +251,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/password') {
       const key = 'senha ' + u.id;
-      if (blocked(key, 10)) return reply(res, 429, {error: 'Muitas tentativas. Aguarde 10 minutos.'});
-      if (typeof a.old !== 'string' || a.old.length > 200 || !await checkPassword(a.old, (await one('SELECT password FROM comanda.users WHERE id=$1', [u.id])).password)) { countAttempt(key); throw new Aviso('A senha atual não confere.'); }
+      if (!attempts.reserve([[key, 10]])) return reply(res, 429, {error: 'Muitas tentativas. Aguarde 10 minutos.'});
+      if (typeof a.old !== 'string' || a.old.length > 200 || !await checkPassword(a.old, (await one('SELECT password FROM comanda.users WHERE id=$1', [u.id])).password)) { throw new Aviso('A senha atual não confere.'); }
       const password = await makePassword(goodPassword(a.password));
-      await tx(async () => { await query('UPDATE comanda.users SET password=$1 WHERE id=$2', [password, u.id]); await query('DELETE FROM comanda.sessions WHERE user_id=$1 AND token<>$2', [u.id, u.token]); });
+      await tx(async () => { await query('UPDATE comanda.users SET password=$1 WHERE id=$2', [password, u.id]); await query('DELETE FROM comanda.sessions WHERE user_id=$1 AND token<>$2', [u.id, u.token]); await audit(u, 'senha_propria_alterada', u.shop); });
+      attempts.clear(key);
       return reply(res, 200, {ok: true});
     }
     if (p === '/api/platform') {
@@ -316,7 +342,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/action') {
       const done = await tx(async () => {
-        const s = await ownShop(true), repeated = await previousOp(a.op);
+        const s = await ownShop(true), scope = [s.id, 'staff', u.id];
+        if (!can(role, a.type)) throw new Aviso('Seu perfil não tem permissão para esta operação.');
+        const repeated = await previousOp(scope, a.op);
         if (repeated) return {check: repeated.check_id};
         const before = s.checks.find(c => c.id === a.check), token = before?.token, oldPhoto = a.type === 'product' && s.products.find(p => p.id === a.id)?.photo;
         if (a.type === 'product' && a.photo && !await hasPhoto(String(a.photo), shopId)) throw new Aviso('A foto não foi recebida. Escolha de novo.');
@@ -325,12 +353,12 @@ const server = http.createServer(async (req, res) => {
         const c = s.checks.find(c => c.id === a.check);
         if (c) {
           await syncLink(s, c);
-          if (c.status !== 'aberta') await wa.cancelPending(c.id);
+          if (c.status !== 'aberta') await wa.cancelPending(s.id, c.id);
           else if (['open', 'deliveryOpen'].includes(a.type) ? s.settings.waAuto : ['contact', 'deliveryEdit'].includes(a.type) && (c.token !== token || !(await wa.lastMessages(shopId))[c.id])) await wa.enqueue(s, c, req.headers.origin);
-          if (a.type === 'contact' && !c.phone) await wa.cancelPending(c.id);
+          if (a.type === 'contact' && !c.phone) await wa.cancelPending(s.id, c.id);
         }
         await saveShop(s);
-        await recordOp(a.op, c?.id);
+        await recordOp(scope, a.op, c?.id);
         if (isRoot(u)) await audit(u, a.type, shopId);
         return {check: c?.id};
       });
@@ -342,12 +370,12 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     if (res.headersSent) return res.end();
     if (e instanceof Aviso) return reply(res, 400, {error: e.message});
-    console.error('Erro interno:', req.method, req.url.split('?')[0].replace(/^\/c\/.*/, '/c/…'), e);
+    console.error('Erro interno:', /^[A-Z]{1,10}$/.test(req.method) ? req.method : 'HTTP', e?.code && /^[A-Z0-9]{5,20}$/.test(e.code) ? e.code : 'INTERNAL');
     reply(res, 500, {error: 'Não foi possível concluir. Tente de novo.'});
   }
 });
 await cleanup();
-setInterval(() => { cleanup().catch(e => console.error('Limpeza:', e.message)); for (const [k, v] of attempts) if (v.until < Date.now()) attempts.delete(k); }, 3600000).unref();
+setInterval(() => { cleanup().catch(() => console.error('Limpeza: falha no banco')); attempts.clean(); }, 3600000).unref();
 wa.start();
 server.listen(Number(process.env.PORT || 3000), '0.0.0.0', () => console.log('ID Eats iniciado'));
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { live.closeAll(); server.close(() => { end(); process.exit(0); }); setTimeout(() => process.exit(0), 5000).unref(); });

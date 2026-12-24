@@ -27,10 +27,11 @@ Node.js 22.13+ e PostgreSQL 14+ (testado no 16). Não há pacotes npm para insta
 
 | Variável | Valor |
 | --- | --- |
-| `DATABASE_URL` | A URL interna copiada do banco. Aceita `?sslmode=require` ou `verify-full` para banco externo. |
+| `DATABASE_URL` | A URL interna copiada do banco. Para banco externo, use `?sslmode=verify-full` com certificado confiável e hostname correto; `require` só cifra sem verificar identidade. Não exponha o PostgreSQL interno à internet. |
 | `ROOT_EMAIL`, `ROOT_PASSWORD` | Primeiro acesso do Super Admin. Senha de 12 caracteres ou mais. Só valem quando o banco está vazio. |
-| `PUBLIC_ORIGIN` | Endereço HTTPS exato do sistema. Vai no link do cliente. |
+| `PUBLIC_ORIGIN` | Obrigatório em produção: origem HTTPS exata (sem caminho, fragmento ou parâmetros). Vai no link do cliente. |
 | `SECURE_COOKIE` | `true` (use `false` só em teste local). |
+| `TRUST_PROXY_IPS` | IP(s) exato(s) do proxy reverso, separados por vírgula, se conhecido(s). Sem eles, o sistema ignora X-Forwarded-For. Configure o proxy para acrescentar o IP real e não permita acesso direto à porta da app. |
 | `EVOLUTION_API_URL`, `EVOLUTION_API_KEY` | Servidor da Evolution API v2. Um servidor atende todas as lojas. |
 
 4. Ative o backup agendado no recurso do PostgreSQL.
@@ -75,3 +76,13 @@ DATABASE_URL=postgres://postgres:senha@localhost:5432/comanda ROOT_EMAIL=admin@e
 ## Demonstração
 
 O site estático (Vercel) publica só a pasta `public` e roda com dados fictícios guardados no navegador. Não use para dados reais. A fonte Fira Sans segue a licença OFL (`public/fira-OFL.txt`).
+
+
+## Checklist de segurança para produção
+
+- `PUBLIC_ORIGIN` HTTPS, cookie seguro, proxy restrito e `TRUST_PROXY_IPS` validado. Nunca configurar `SECURE_COOKIE=false` em produção.
+- Fotos enviadas só pelo administrador; leitura limitada ao estabelecimento autenticado ou às fotos da comanda/cardápio associado a link ativo. O backend confere limite e assinatura do formato, não realiza análise completa do conteúdo, metadados ou decodificação. Não subir documentos/fotos pessoais no cardápio.
+- Redigir logs do proxy para ocultar tokens de URLs de comandas e imagens. Não armazenar segredos, credenciais, telefone ou conteúdo das mensagens em logs de erros.
+- Limites de tentativas ficam no processo; a aplicação deve permanecer com uma instância e ser protegida adicionalmente pelo proxy/WAF. MFA para Super Admin, recuperação segura e monitoramento/alertas centralizados ainda são pendências.
+- O banco deve ser privado e usar conta dedicada, backup e restauração testada. Revisar imagem Node/PostgreSQL e escanear vulnerabilidades no CI. Testar nova versão contra PostgreSQL de homologação e backup antes de publicação.
+- Na mudança da chave de repetição, operações antigas sem escopo recebem aviso para reconferir a tela se reapresentadas nas 24 horas seguintes. Não é preciso migrar nem apagar o histórico.

@@ -465,7 +465,7 @@ async function start() {
   }
   if (!live) { demo = demoLoad(); demoSave(); }
   if (token) return startGuest(root, live ? () => api('guest?token=' + encodeURIComponent(token)) : async () => { demo = demoLoad(); for (const s of demo.shops) { const g = guestView(s, token); if (g) return g; } throw Object.assign(Error(), {status: 410}); }, live ? '/api/guest/events?token=' + encodeURIComponent(token) : null,
-    live ? (items, op) => api('guest/order', {token, items, op}) : items => demoGuestOrder(token, items));
+    live ? (items, op) => api('guest/order', {token, items, op}) : items => demoGuestOrder(token, items), live ? token : '');
   await refresh();
   // Reforço para quando o aviso em tempo real cai, e para os minutos na tela andarem.
   setInterval(() => { if (!data || document.hidden) return; if (live) refresh().catch(() => {}); else render(); }, 20000);
